@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ app_name }} – {{ tagline }}</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231d4ed8'/%3E%3Cpath d='M32 14L8 25l24 11 24-11-24-11zm-14 17v10c0 4.5 6.3 8 14 8s14-3.5 14-8V31l-14 6.5L18 31z' fill='white'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/css/edumate.css" />
+</head>
+<body>
+  <!-- AUTHENTICATION PORTAL -->
+  <div id="auth-view" class="auth-wrapper">
+    <div class="auth-container">
+      <div class="auth-brand-panel">
+        <div>
+          <div class="brand-logo">
+            <div class="brand-icon-box" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 10v6M2 10l10-5 10 5-10 5z"/>
+                <path d="M6 12v5c3 3 9 3 12 0v-5"/>
+              </svg>
+            </div>
+            <div>
+              <div class="brand-title">EduMate</div>
+              <div class="brand-sub" data-i18n="tagline">AI-Powered Smart Student Support System</div>
+            </div>
+          </div>
+
+          <div class="auth-hero-copy">
+            <h1 data-i18n="slogan">Your Campus. Your Support. One Smart Platform.</h1>
+            <p>Intelligent student triage, automated department routing, multilingual voice support, and real-time SLA tracking.</p>
+          </div>
+        </div>
+
+        <div class="auth-features">
+          <div class="auth-feature-item">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#93c5fd" stroke-width="2"><path d="M12 2a4 4 0 0 0-4 4v2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10a2 2 0 0 0-2-2h-2V6a4 4 0 0 0-4-4z"/></svg>
+            <span>AI Smart Triage &amp; Automated Department Routing</span>
+          </div>
+          <div class="auth-feature-item">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#93c5fd" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+            <span>Voice Complaints in English, Telugu &amp; Hindi</span>
+          </div>
+          <div class="auth-feature-item">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#93c5fd" stroke-width="2"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+            <span>Live SLA Escalations, Knowledge Base &amp; Analytics</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="auth-form-panel">
+        <div class="auth-top-bar">
+          <div style="display:inline-flex;align-items:center;gap:8px;padding:6px 14px;border-radius:10px;background:var(--sky-50);border:1px solid var(--border-blue);color:var(--royal-700);font-weight:700;font-size:0.88rem;">
+            <span data-i18n="sign_in">Sign In</span>
+          </div>
+          <select id="auth-lang-select" class="lang-select" aria-label="Language">
+            <option value="en">English</option>
+            <option value="te">తెలుగు (Telugu)</option>
+            <option value="hi">हिन्दी (Hindi)</option>
+            <option value="ta">தமிழ் (Tamil)</option>
+            <option value="kn">ಕನ್ನಡ (Kannada)</option>
+            <option value="ml">മലയാളം (Malayalam)</option>
+            <option value="mr">मराठी (Marathi)</option>
+          </select>
+        </div>
+
+        <div id="auth-alert" class="alert hidden"></div>
+
+        <!-- SIGN IN FORM -->
+        <form id="signin-form">
+          <h2 style="margin-bottom:4px;color:var(--navy-900);" data-i18n="welcome_back">Welcome Back</h2>
+          <p style="font-size:0.87rem;color:var(--text-muted);margin-bottom:18px;" data-i18n="signin_sub">Sign in with your registered college email ID and password</p>
+
+          <div class="form-group">
+            <label class="form-label" data-i18n="email">College Email Address</label>
+            <input id="login-email" type="email" class="form-control" placeholder="student@edumate.edu" required />
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" data-i18n="password">Password</label>
+            <div class="password-wrap">
+              <input id="login-password" type="password" class="form-control" placeholder="••••••••" required />
+              <button type="button" class="password-toggle" data-toggle-pw="login-password">Show</button>
+            </div>
+          </div>
+
+          <div class="auth-options">
+            <label style="display:flex;align-items:center;gap:7px;cursor:pointer;">
+              <input id="login-remember" type="checkbox" />
+              <span data-i18n="remember_me">Remember me</span>
+            </label>
+            <a href="#" id="forgot-pw-link" data-i18n="forgot_password">Forgot password?</a>
+          </div>
+
+          <button type="submit" class="btn btn-primary btn-block" data-i18n="sign_in">Sign In</button>
+
+          <button type="button" id="google-signin-btn" class="btn btn-outline btn-block" style="margin-top:10px;">
+            <svg width="18" height="18" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.7 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.6c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.6-5.2 3.6-8.7z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1C3.3 21.3 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.3 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.3C.5 8.2 0 10.1 0 12s.5 3.8 1.3 5.4l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0 7.3 0 3.3 2.7 1.3 6.6l4 3.1c.9-2.9 3.6-4.9 6.7-4.9z"/></svg>
+            <span data-i18n="continue_google">Continue with Google</span>
+          </button>
+
+          <p style="margin-top:14px;font-size:0.8rem;color:var(--text-muted);text-align:center;">
+            Accounts are provisioned by your Campus Administrator. Contact Admin if you need access.
+          </p>
+
+          <div class="demo-box">
+            <strong>Demo Presentation Accounts (One-Click Fill):</strong>
+            <div class="demo-chips">
+              <button type="button" class="demo-chip" data-demo-email="student@edumate.edu" data-demo-pw="Student@123">Student</button>
+              <button type="button" class="demo-chip" data-demo-email="staff.exam@edumate.edu" data-demo-pw="Staff@123">Staff (Exam Cell)</button>
+              <button type="button" class="demo-chip" data-demo-email="staff.academics@edumate.edu" data-demo-pw="Staff@123">Staff (Academics)</button>
+              <button type="button" class="demo-chip" data-demo-email="admin@edumate.edu" data-demo-pw="Admin@123">Admin</button>
+            </div>
+          </div>
+        </form>
+
+        <!-- FORGOT PASSWORD FORM -->
+        <form id="forgot-form" class="hidden">
+          <h2 style="margin-bottom:6px;color:var(--navy-900);">Reset Password</h2>
+          <p style="font-size:0.87rem;color:var(--text-muted);margin-bottom:16px;">Enter your email to generate a password reset token.</p>
+          <div class="form-group">
+            <label class="form-label">Email Address</label>
+            <input id="forgot-email" type="email" class="form-control" required />
+          </div>
+          <button type="submit" class="btn btn-primary btn-block">Request Reset Token</button>
+          <div id="reset-step-2" class="hidden" style="margin-top:16px;">
+            <div class="form-group">
+              <label class="form-label">Reset Token</label>
+              <input id="reset-token-input" type="text" class="form-control" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">New Password</label>
+              <input id="reset-new-pw" type="password" class="form-control" placeholder="Min 8 chars + number" />
+            </div>
+            <button type="button" id="confirm-reset-btn" class="btn btn-secondary btn-block">Update Password</button>
+          </div>
+          <p style="margin-top:14px;font-size:0.86rem;"><a href="#" id="back-to-signin">Back to Sign In</a></p>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- AUTHENTICATED APPLICATION SHELL -->
+  <div id="app-view" class="app-shell hidden">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-logo">
+          <div class="brand-icon-box" style="width:40px;height:40px;border-radius:11px;">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 10v6M2 10l10-5 10 5-10 5z"/>
+              <path d="M6 12v5c3 3 9 3 12 0v-5"/>
+            </svg>
+          </div>
+          <div>
+            <div style="font-weight:800;font-size:1.15rem;color:#fff;">EduMate</div>
+            <div id="sidebar-role-label" style="font-size:0.72rem;color:#93c5fd;text-transform:uppercase;letter-spacing:0.05em;">Student Portal</div>
+          </div>
+        </div>
+      </div>
+
+      <nav id="sidebar-nav" class="sidebar-nav"></nav>
+
+      <div class="sidebar-footer">
+        <div style="font-weight:600;color:#cbd5e1;">Track 1: Triage &amp; Routing</div>
+        <div>ServiceNow-Aligned Workflow</div>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobile-menu-btn" class="mobile-menu-btn" type="button" aria-label="Toggle menu">☰</button>
+          <h1 id="topbar-title" class="topbar-title">Dashboard</h1>
+        </div>
+        <div class="topbar-right">
+          <input id="global-search" type="search" class="topbar-search" placeholder="Search tickets or KB..." />
+          <select id="app-lang-select" class="lang-select" aria-label="Language selector">
+            <option value="en">English</option>
+            <option value="te">తెలుగు (Telugu)</option>
+            <option value="hi">हिन्दी (Hindi)</option>
+            <option value="ta">தமிழ் (Tamil)</option>
+            <option value="kn">ಕನ್ನಡ (Kannada)</option>
+            <option value="ml">മലയാളം (Malayalam)</option>
+            <option value="mr">मराठी (Marathi)</option>
+          </select>
+          <button id="topbar-notif-btn" class="icon-btn" type="button" title="Notifications">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <span id="topbar-notif-badge" class="bell-dot hidden">0</span>
+          </button>
+          <div class="user-pill">
+            <div id="user-avatar" class="user-avatar">A</div>
+            <div style="line-height:1.15;">
+              <div id="user-name-top" style="font-size:0.84rem;font-weight:700;color:var(--navy-900);">User</div>
+              <div id="user-role-top" style="font-size:0.7rem;color:var(--text-muted);text-transform:capitalize;">student</div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main id="main-content" class="content-body"></main>
+    </div>
+  </div>
+
+  <!-- MODAL FOR TICKET DETAILS & ACTIONS -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-card" class="modal-card"></div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/static/js/charts.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>
