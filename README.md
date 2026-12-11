@@ -29,23 +29,69 @@
 ---
 
 ## Run Locally
+
+### Option 1: Streamlit Application (Recommended for Streamlit Community Cloud)
 1. Install Python 3.11+ and dependencies:
    ```bash
    pip install -r requirements.txt
    ```
-2. Start the server:
+2. Start the Streamlit app:
+   ```bash
+   streamlit run streamlit_app.py
+   ```
+3. Open http://localhost:8501 in your browser.
+
+### Option 2: Starlette / Uvicorn Application (Legacy Web API & Frontend)
+1. Start the Starlette server:
    ```bash
    python run.py
    ```
-3. Open http://127.0.0.1:8000 in your browser.
-4. Run automated tests:
+2. Open http://127.0.0.1:8000 in your browser.
+
+3. Run all automated tests (both Starlette & Streamlit suites):
    ```bash
    python -m pytest -v
    ```
 
 ---
 
-## Cloud Deployment Guide (Render or Railway)
+## Streamlit Community Cloud Deployment Guide (PostgreSQL + Persistent Uploads)
+
+EduMate runs cleanly on **Streamlit Community Cloud** using `streamlit_app.py` as the main file path. Because Streamlit Cloud container filesystems are ephemeral across restarts, EduMate persists **both database records AND uploaded complaint attachments / custom campus map images directly inside PostgreSQL** (`Attachment.file_data` binary column and `SystemSetting` base64 map storage).
+
+### 1. Provision a Managed PostgreSQL Database
+Create a free PostgreSQL database on **Neon** (`https://neon.tech`) or **Supabase** (`https://supabase.com`) and copy the connection string (for example: `postgresql://user:password@ep-example.us-east-2.aws.neon.tech/edumate?sslmode=require`).
+
+### 2. Push Code to GitHub
+Push this repository (including `streamlit_app.py`, `app/`, `requirements.txt`, and `.streamlit/config.toml`) to your GitHub repo. Note that `.gitignore` excludes `.streamlit/secrets.toml`, `.env`, local SQLite `.db` files, and `uploads/*`.
+
+### 3. Deploy on Streamlit Community Cloud
+1. Go to `https://share.streamlit.io` and click **Create app -> Deploy a public/private app from GitHub**.
+2. Select your repository (`Neethikaaddanki9/EduMate`), branch (`main`), and set **Main file path** to:
+   ```text
+   streamlit_app.py
+   ```
+3. Open **Advanced settings -> Secrets** and paste your secrets following `.streamlit/secrets.toml.example`:
+   ```toml
+   EDUMATE_ENV = "production"
+   EDUMATE_SECRET_KEY = "replace-with-strong-64-char-secret"
+   EDUMATE_ADMIN_PROVISION_SECRET = "replace-with-strong-admin-provision-secret"
+   DATABASE_URL = "postgresql://user:password@host/dbname?sslmode=require"
+
+   # Optional external integrations
+   # OPENAI_API_KEY = "sk-..."
+   # GEMINI_API_KEY = "..."
+   # TRANSLATE_API_KEY = "..."
+   # SMTP_HOST = "smtp.gmail.com"
+   # SMTP_PORT = "587"
+   # SMTP_USER = "support@yourdomain.edu"
+   # SMTP_PASSWORD = "app-password"
+   ```
+4. Click **Deploy!**. On first boot, EduMate automatically runs safe schema migrations and seeds the demo Student, Staff, and Admin accounts, departments, SLAs, multilingual Knowledge Base articles, and sample Campus Navigation map into PostgreSQL.
+
+---
+
+## Cloud Deployment Guide (Render or Railway — Starlette Version)
 
 ### Option A: Deploy on Render (Recommended — Blueprint Included)
 This repository includes [`render.yaml`](render.yaml) configured with PostgreSQL, persistent upload disk, and `/health` check.

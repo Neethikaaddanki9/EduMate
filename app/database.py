@@ -60,6 +60,13 @@ def init_db() -> None:
                 if col_name not in cols:
                     conn.execute(text(f"ALTER TABLE knowledge_base_articles ADD COLUMN {col_name} {col_type}"))
 
+            att_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(attachments)")).fetchall()}
+            if "file_data" not in att_cols:
+                conn.execute(text("ALTER TABLE attachments ADD COLUMN file_data BLOB"))
+    elif settings.DATABASE_URL.startswith("postgresql"):
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE attachments ADD COLUMN IF NOT EXISTS file_data BYTEA"))
+
 
 @contextmanager
 def get_db_context():

@@ -10,6 +10,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -310,6 +311,7 @@ class Attachment(Base):
     stored_filename = Column(String(255), nullable=False)
     content_type = Column(String(120), nullable=True)
     file_size = Column(Integer, nullable=False)
+    file_data = Column(LargeBinary, nullable=True)  # Persistent DB blob storage for cloud deployments
     uploaded_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 

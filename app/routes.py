@@ -619,6 +619,7 @@ async def api_create_complaint(request: Request) -> JSONResponse:
                         stored_filename=sf["stored_filename"],
                         content_type=sf["content_type"],
                         file_size=sf["file_size"],
+                        file_data=sf["bytes"],
                     )
                 )
             names = ", ".join(sf["original_filename"] for sf in staged_files)
@@ -739,16 +740,23 @@ async def api_download_attachment(request: Request):
                 return JSONResponse({"error": "Access denied."}, status_code=403)
 
         file_path = settings.UPLOAD_DIR / att.stored_filename
-        if not file_path.exists():
-            return JSONResponse({"error": "Stored file missing on disk."}, status_code=404)
         inline = request.query_params.get("inline") == "1"
-        if inline:
-            return FileResponse(
-                path=str(file_path),
+        if file_path.exists():
+            if inline:
+                return FileResponse(
+                    path=str(file_path),
+                    media_type=att.content_type or "application/octet-stream",
+                    headers={"Content-Disposition": f'inline; filename="{att.original_filename}"'},
+                )
+            return FileResponse(path=str(file_path), filename=att.original_filename)
+        if att.file_data is not None:
+            disp = "inline" if inline else "attachment"
+            return Response(
+                content=att.file_data,
                 media_type=att.content_type or "application/octet-stream",
-                headers={"Content-Disposition": f'inline; filename="{att.original_filename}"'},
+                headers={"Content-Disposition": f'{disp}; filename="{att.original_filename}"'},
             )
-        return FileResponse(path=str(file_path), filename=att.original_filename)
+        return JSONResponse({"error": "Stored file missing."}, status_code=404)
     finally:
         db.close()
 

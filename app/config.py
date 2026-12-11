@@ -1,4 +1,4 @@
-"""Application configuration and environment variable management for EduMate."""
+"""Application configuration and environment/Streamlit secrets management for EduMate."""
 
 from __future__ import annotations
 
@@ -13,41 +13,70 @@ load_dotenv(BASE_DIR / ".env")
 logger = logging.getLogger("edumate.config")
 
 
+def _get_secret(key: str, default: str = "") -> str:
+    """Read configuration from environment variables first, then Streamlit st.secrets if available."""
+    env_val = os.getenv(key)
+    if env_val is not None and env_val.strip() != "":
+        return env_val.strip()
+    try:
+        import streamlit as st
+        if key in st.secrets:
+            val = st.secrets[key]
+            return str(val).strip()
+    except Exception:
+        pass
+    return default
+
+
 def _resolve_database_url() -> str:
     raw = (
-        os.getenv("EDUMATE_DATABASE_URL", "").strip()
-        or os.getenv("DATABASE_URL", "").strip()
+        _get_secret("EDUMATE_DATABASE_URL")
+        or _get_secret("DATABASE_URL")
         or f"sqlite:///{(BASE_DIR / 'edumate.db').as_posix()}"
     )
-    # Render/Heroku/Railway legacy postgres:// scheme fix for SQLAlchemy 2.0
     if raw.startswith("postgres://"):
         raw = "postgresql://" + raw[len("postgres://"):]
     return raw
 
 
 def _resolve_upload_dir() -> Path:
-    custom = os.getenv("EDUMATE_UPLOAD_DIR", "").strip() or os.getenv("UPLOAD_DIR", "").strip()
+    custom = _get_secret("EDUMATE_UPLOAD_DIR") or _get_secret("UPLOAD_DIR")
     if custom:
         return Path(custom)
     return BASE_DIR / "uploads"
 
 
 class Settings:
-    """Centralized settings loaded from environment variables with safe defaults."""
+    """Centralized settings loaded from environment variables and Streamlit secrets."""
 
     APP_NAME: str = "EduMate"
     APP_TAGLINE: str = "AI-Powered Smart Student Support System"
     APP_SLOGAN: str = "Your Campus. Your Support. One Smart Platform."
 
-    ENV: str = os.getenv("EDUMATE_ENV", "development").strip().lower()
     _DEFAULT_DEV_SECRET = "edumate-dev-secret-key-replace-in-prod-9f3a8c"
-    SECRET_KEY: str = os.getenv("EDUMATE_SECRET_KEY", _DEFAULT_DEV_SECRET).strip() or _DEFAULT_DEV_SECRET
-    DATABASE_URL: str = _resolve_database_url()
-    ADMIN_PROVISION_SECRET: str = os.getenv(
-        "EDUMATE_ADMIN_PROVISION_SECRET", "edumate-admin-2026-secure"
-    ).strip()
 
-    UPLOAD_DIR: Path = _resolve_upload_dir()
+    @property
+    def ENV(self) -> str:
+        return _get_secret("EDUMATE_ENV", "development").lower()
+
+    @property
+    def SECRET_KEY(self) -> str:
+        return _get_secret("EDUMATE_SECRET_KEY", self._DEFAULT_DEV_SECRET) or self._DEFAULT_DEV_SECRET
+
+    @property
+    def DATABASE_URL(self) -> str:
+        return _resolve_database_url()
+
+    @property
+    def ADMIN_PROVISION_SECRET(self) -> str:
+        return _get_secret("EDUMATE_ADMIN_PROVISION_SECRET", "edumate-admin-2026-secure")
+
+    @property
+    def UPLOAD_DIR(self) -> Path:
+        p = _resolve_upload_dir()
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
     ALLOWED_EXTENSIONS: set[str] = {
         ".png",
         ".jpg",
@@ -59,23 +88,60 @@ class Settings:
     }
     MAX_UPLOAD_BYTES: int = 5 * 1024 * 1024  # 5 MB
 
-    # Optional external integrations
-    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
-    OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "").strip()
-    GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "").strip()
-    GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "").strip()
-    TRANSLATE_API_KEY: str = os.getenv("TRANSLATE_API_KEY", "").strip()
+    @property
+    def GEMINI_API_KEY(self) -> str:
+        return _get_secret("GEMINI_API_KEY")
 
-    # Optional SMTP for production password-reset emails
-    SMTP_HOST: str = os.getenv("SMTP_HOST", "").strip()
-    SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587") or 587)
-    SMTP_USER: str = os.getenv("SMTP_USER", "").strip()
-    SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "").strip()
-    SMTP_FROM: str = os.getenv("SMTP_FROM", "").strip() or SMTP_USER
+    @property
+    def OPENAI_API_KEY(self) -> str:
+        return _get_secret("OPENAI_API_KEY")
 
-    SERVICENOW_INSTANCE: str = os.getenv("SERVICENOW_INSTANCE", "").strip()
-    SERVICENOW_USER: str = os.getenv("SERVICENOW_USER", "").strip()
-    SERVICENOW_PASSWORD: str = os.getenv("SERVICENOW_PASSWORD", "").strip()
+    @property
+    def GOOGLE_CLIENT_ID(self) -> str:
+        return _get_secret("GOOGLE_CLIENT_ID")
+
+    @property
+    def GOOGLE_CLIENT_SECRET(self) -> str:
+        return _get_secret("GOOGLE_CLIENT_SECRET")
+
+    @property
+    def TRANSLATE_API_KEY(self) -> str:
+        return _get_secret("TRANSLATE_API_KEY")
+
+    @property
+    def SMTP_HOST(self) -> str:
+        return _get_secret("SMTP_HOST")
+
+    @property
+    def SMTP_PORT(self) -> int:
+        try:
+            return int(_get_secret("SMTP_PORT", "587") or 587)
+        except ValueError:
+            return 587
+
+    @property
+    def SMTP_USER(self) -> str:
+        return _get_secret("SMTP_USER")
+
+    @property
+    def SMTP_PASSWORD(self) -> str:
+        return _get_secret("SMTP_PASSWORD")
+
+    @property
+    def SMTP_FROM(self) -> str:
+        return _get_secret("SMTP_FROM") or self.SMTP_USER
+
+    @property
+    def SERVICENOW_INSTANCE(self) -> str:
+        return _get_secret("SERVICENOW_INSTANCE")
+
+    @property
+    def SERVICENOW_USER(self) -> str:
+        return _get_secret("SERVICENOW_USER")
+
+    @property
+    def SERVICENOW_PASSWORD(self) -> str:
+        return _get_secret("SERVICENOW_PASSWORD")
 
     @property
     def is_production(self) -> bool:
@@ -104,6 +170,3 @@ class Settings:
 
 settings = Settings()
 settings.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-
-if settings.is_production and settings.SECRET_KEY == settings._DEFAULT_DEV_SECRET:
-    logger.warning("SECURITY WARNING: EDUMATE_SECRET_KEY is using the default development key in production!")
