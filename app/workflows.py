@@ -112,6 +112,9 @@ def submit_complaint_workflow(
         db=db,
         requested_category=requested_category,
         requested_priority=requested_priority,
+        student_id=student.id,
+        viewer_role=student.role,
+        requested_department_id=requested_department_id,
     )
 
     department_id = triage_res["department_id"]
@@ -306,3 +309,71 @@ def run_auto_escalation_check(db: Session) -> list[Complaint]:
     if escalated_list:
         db.flush()
     return escalated_list
+
+
+def review_duplicate_complaint(
+    db: Session,
+    ticket_id: str,
+    reviewer: User,
+    decision: str,
+    note: Optional[str] = None,
+) -> dict:
+    """Allow authorized Staff or Admin to confirm or dismiss a suspected duplicate without merging records."""
+    if reviewer.role not in ("staff", "admin"):
+        return {"ok": False, "status_code": 403, "error": "Only Staff or Admin can review suspected duplicates."}
+
+    action = (decision or "").strip().lower()
+    if action not in ("confirm", "dismiss"):
+        return {"ok": False, "status_code": 400, "error": "Decision must be 'confirm' or 'dismiss'."}
+
+    c = db.query(Complaint).filter(Complaint.ticket_id == ticket_id).first()
+    if not c:
+        return {"ok": False, "status_code": 404, "error": "Complaint ticket not found."}
+
+    if reviewer.role == "staff":
+        staff_dept = reviewer.staff_profile.department_id if reviewer.staff_profile else None
+        if c.department_id != staff_dept:
+            return {"ok": False, "status_code": 403, "error": "You can only review complaints assigned to your department."}
+
+    ai_rec = (
+        db.query(AIClassificationRecord)
+        .filter(AIClassificationRecord.complaint_id == c.id)
+        .order_by(AIClassificationRecord.created_at.desc())
+        .first()
+    )
+    prev_ref = c.potential_duplicate_of or (ai_rec.duplicate_ticket_id if ai_rec else None)
+    if not prev_ref:
+        return {"ok": False, "status_code": 400, "error": "This complaint has no suspected duplicate reference to review."}
+
+    extra_note = f" Note: {note.strip()}" if note and note.strip() else ""
+    if action == "confirm":
+        if ai_rec:
+            ai_rec.verified_accurate = True
+        hist_note = (
+            f"Duplicate review confirmed by {reviewer.full_name} ({reviewer.role}): "
+            f"related to {prev_ref}. Both original complaint records and histories are preserved.{extra_note}"
+        )
+        msg = f"Confirmed {c.ticket_id} as a related/duplicate reference to {prev_ref} (both records preserved)."
+    else:
+        c.potential_duplicate_of = None
+        c.similarity_score = None
+        if ai_rec:
+            ai_rec.verified_accurate = False
+        hist_note = (
+            f"Suspected duplicate link to {prev_ref} dismissed by {reviewer.full_name} ({reviewer.role}) "
+            f"as a separate issue requiring independent tracking.{extra_note}"
+        )
+        msg = f"Dismissed suspected duplicate flag on {c.ticket_id}; treated as a separate issue."
+
+    db.add(
+        ComplaintStatusHistory(
+            complaint_id=c.id,
+            old_status=c.status,
+            new_status=c.status,
+            changed_by_user_id=reviewer.id,
+            note=hist_note,
+            is_public=False,
+        )
+    )
+    db.flush()
+    return {"ok": True, "status_code": 200, "message": msg, "complaint": c}

@@ -67,9 +67,10 @@ def test_public_pages_config_and_i18n(base_url):
 
     js_res = requests.get(f"{base_url}/static/js/app.js", timeout=5)
     assert js_res.status_code == 200
-    assert "cmp-mic-btn" in js_res.text
-    assert "cmp-voice-stop-btn" in js_res.text
-    assert "cmp-voice-cancel-btn" in js_res.text
+    assert "cmp-mic-btn" not in js_res.text
+    assert "cmp-voice-stop-btn" not in js_res.text
+    assert "cmp-voice-cancel-btn" not in js_res.text
+    assert "cmp-desc" in js_res.text
     assert "cmp-file-list" in js_res.text
     assert "renderVoiceComplaintView" not in js_res.text
     assert '{ id: "voice"' not in js_res.text
@@ -236,38 +237,38 @@ def test_complaint_ai_triage_duplicate_voice_multilingual_and_privacy(base_url):
     assert ct_web["category"] == "Hostel"
     assert ct_web["department_name"] == "Hostel & Mess Administration"
 
-    # Unified multipart/form-data voice-transcribed submission (edited transcript + optional attachment)
+    # Typed multipart/form-data submission with optional attachment
     before_count = s_stu1.get(f"{base_url}/api/complaints", timeout=5).json()["total"]
-    res_voice_form = s_stu1.post(
+    res_attach_form = s_stu1.post(
         f"{base_url}/api/complaints",
         data={
             "title": "Wi-Fi dropping in Lab",
-            "description": "Campus Wi-Fi disconnects every five minutes in engineering block and I edited this line.",
+            "description": "Campus Wi-Fi disconnects every five minutes in engineering block.",
             "category": "Auto",
             "priority": "Auto",
             "preferred_language": "en",
             "is_anonymous": "false",
-            "submission_channel": "voice",
+            "submission_channel": "web",
         },
         files={"attachment": ("wifi-log.txt", b"WiFi disconnected 4 times", "text/plain")},
         timeout=5,
     )
-    assert res_voice_form.status_code == 201
-    ct_voice = res_voice_form.json()["complaint"]
-    assert ct_voice["submission_channel"] == "voice"
-    assert ct_voice["category"] == "Technical Support"
-    assert ct_voice["department_name"] == "IT Helpdesk"
+    assert res_attach_form.status_code == 201
+    ct_attach = res_attach_form.json()["complaint"]
+    assert ct_attach["submission_channel"] == "web"
+    assert ct_attach["category"] == "Technical Support"
+    assert ct_attach["department_name"] == "IT Helpdesk"
     after_count = s_stu1.get(f"{base_url}/api/complaints", timeout=5).json()["total"]
     assert after_count == before_count + 1
 
-    # Telugu voice complaint
+    # Telugu typed complaint
     res_te = s_stu1.post(
         f"{base_url}/api/complaints",
         json={
             "title": "నా అటెండెన్స్ అప్డేట్ కాలేదు",
             "description": "నా అటెండెన్స్ అప్డేట్ కాలేదు.",
             "preferred_language": "te",
-            "submission_channel": "voice",
+            "submission_channel": "web",
         },
         timeout=5,
     )
@@ -277,14 +278,14 @@ def test_complaint_ai_triage_duplicate_voice_multilingual_and_privacy(base_url):
     assert "attendance" in c_te["translated_description_en"].lower()
     assert c_te["category"] == "Attendance"
 
-    # Hindi voice complaint
+    # Hindi typed complaint
     res_hi = s_stu1.post(
         f"{base_url}/api/complaints",
         json={
             "title": "उपस्थिति समस्या",
             "description": "मेरी उपस्थिति अपडेट नहीं हुई है।",
             "preferred_language": "hi",
-            "submission_channel": "voice",
+            "submission_channel": "web",
         },
         timeout=5,
     )
@@ -629,3 +630,175 @@ def test_smart_campus_navigation_and_admin_crud(base_url):
     # Cleanup test path and location
     assert s_adm.delete(f"{base_url}/api/campus/paths/{path_id}", timeout=5).status_code == 200
     assert s_adm.delete(f"{base_url}/api/campus/locations/{new_loc_id}", timeout=5).status_code == 200
+
+
+def test_ai_duplicate_detection_semantic_privacy_and_staff_review(base_url):
+    s_adm = requests.Session()
+    assert s_adm.post(f"{base_url}/api/auth/login", json={"email": "admin@edumate.edu", "password": "Admin@123"}, timeout=5).status_code == 200
+
+    # Provision two isolated students via admin API
+    for email, name, roll in [
+        ("dup.a@edumate.edu", "Dup Student A", "CS26A1"),
+        ("dup.b@edumate.edu", "Dup Student B", "CS26B1"),
+    ]:
+        cu = s_adm.post(
+            f"{base_url}/api/admin/users",
+            json={"full_name": name, "email": email, "password": "User@1234", "role": "student", "roll_number": roll},
+            timeout=5,
+        )
+        assert cu.status_code in (200, 201, 409)
+
+    s_a = requests.Session()
+    assert s_a.post(f"{base_url}/api/auth/login", json={"email": "dup.a@edumate.edu", "password": "User@1234"}, timeout=5).status_code == 200
+    s_b = requests.Session()
+    assert s_b.post(f"{base_url}/api/auth/login", json={"email": "dup.b@edumate.edu", "password": "User@1234"}, timeout=5).status_code == 200
+    s_exam = requests.Session()
+    assert s_exam.post(f"{base_url}/api/auth/login", json={"email": "staff.exam@edumate.edu", "password": "Staff@123"}, timeout=5).status_code == 200
+    s_acad = requests.Session()
+    assert s_acad.post(f"{base_url}/api/auth/login", json={"email": "staff.academics@edumate.edu", "password": "Staff@123"}, timeout=5).status_code == 200
+
+    # 1. Student A creates initial open Exam complaint
+    r1 = s_a.post(
+        f"{base_url}/api/complaints",
+        data={
+            "title": "Exam fee payment missing on portal",
+            "description": "I paid my examination fee online via UPI yesterday, but the receipt is still not reflected on my portal and my hall ticket is blocked.",
+            "category": "Examination and Results",
+            "priority": "High",
+            "preferred_language": "en",
+        },
+        timeout=5,
+    )
+    assert r1.status_code == 201
+    t1 = r1.json()["complaint"]["ticket_id"]
+
+    # 2. Exact duplicate pre-check
+    p_exact = s_a.post(
+        f"{base_url}/api/complaints/preview-triage",
+        json={
+            "title": "Exam fee payment missing on portal",
+            "description": "I paid my examination fee online via UPI yesterday, but the receipt is still not reflected on my portal and my hall ticket is blocked.",
+            "category": "Examination and Results",
+        },
+        timeout=5,
+    )
+    assert p_exact.status_code == 200
+    cands_exact = p_exact.json()["duplicate_candidates"]
+    assert any(c["ticket_id"] == t1 and c["status"] == "Assigned" for c in cands_exact)
+
+    # 3. Semantically similar complaint pre-check (paraphrased without identical keywords)
+    p_sem = s_a.post(
+        f"{base_url}/api/complaints/preview-triage",
+        json={
+            "title": "Exam payment uncredited",
+            "description": "Online examination payment completed yet the student website fails to show updated admit card status.",
+            "category": "Examination and Results",
+        },
+        timeout=5,
+    )
+    assert p_sem.status_code == 200
+    assert p_sem.json()["duplicate_ticket_id"] == t1
+    assert p_sem.json()["duplicate_candidates"][0]["category"] == "Examination and Results"
+
+    # 4. Cross-user privacy: Student B must NEVER see Student A's complaint in duplicate checks
+    p_priv = s_b.post(
+        f"{base_url}/api/complaints/preview-triage",
+        json={
+            "title": "Exam fee payment missing on portal",
+            "description": "I paid my examination fee online via UPI yesterday, but the receipt is still not reflected on my portal and my hall ticket is blocked.",
+            "category": "Examination and Results",
+        },
+        timeout=5,
+    )
+    assert p_priv.status_code == 200
+    assert p_priv.json()["duplicate_ticket_id"] is None
+    assert p_priv.json()["duplicate_candidates"] == []
+
+    # 5. Unrelated complaint must not false-trigger
+    p_unrel = s_a.post(
+        f"{base_url}/api/complaints/preview-triage",
+        json={
+            "title": "Hostel water cooler leaking",
+            "description": "The drinking water cooler on the third floor of Hostel Block C is dripping water on the corridor floor.",
+            "category": "Hostel",
+        },
+        timeout=5,
+    )
+    assert p_unrel.status_code == 200
+    assert p_unrel.json()["duplicate_ticket_id"] is None
+
+    # 6. Different categories sharing generic wording ("portal not updated") must NOT false-trigger across categories
+    r_lib = s_a.post(
+        f"{base_url}/api/complaints",
+        data={
+            "title": "Portal not updated yet",
+            "description": "Returned record is still not updated on the student portal dashboard.",
+            "category": "Library",
+            "priority": "Low",
+            "preferred_language": "en",
+        },
+        timeout=5,
+    )
+    assert r_lib.status_code == 201
+    t_lib = r_lib.json()["complaint"]["ticket_id"]
+
+    p_diff_cat = s_a.post(
+        f"{base_url}/api/complaints/preview-triage",
+        json={
+            "title": "Portal not updated yet",
+            "description": "Lab attendance record is still not updated on the student portal dashboard.",
+            "category": "Attendance",
+        },
+        timeout=5,
+    )
+    assert p_diff_cat.status_code == 200
+    assert all(c["ticket_id"] != t_lib for c in p_diff_cat.json()["duplicate_candidates"])
+
+    # 7. Student can STILL submit a legitimate separate complaint even when duplicate warning exists
+    r2 = s_a.post(
+        f"{base_url}/api/complaints",
+        data={
+            "title": "Second attempt payment missing on portal",
+            "description": "I paid my examination fee online via UPI again for supplementary subject, receipt not reflected and hall ticket blocked.",
+            "category": "Examination and Results",
+            "priority": "High",
+            "preferred_language": "en",
+        },
+        timeout=5,
+    )
+    assert r2.status_code == 201
+    t2 = r2.json()["complaint"]["ticket_id"]
+    assert t2 != t1
+    assert r2.json()["complaint"]["potential_duplicate_of"] == t1
+
+    detail_t2 = s_a.get(f"{base_url}/api/complaints/{t2}", timeout=5)
+    assert detail_t2.status_code == 200
+    assert detail_t2.json()["complaint"]["duplicate_reference"]["ticket_id"] == t1
+
+    # 8. RBAC & non-destructive Staff/Admin duplicate review
+    assert s_a.post(f"{base_url}/api/complaints/{t2}/review-duplicate", json={"decision": "confirm"}, timeout=5).status_code == 403
+    assert s_acad.post(f"{base_url}/api/complaints/{t2}/review-duplicate", json={"decision": "confirm"}, timeout=5).status_code == 403
+
+    rev_confirm = s_exam.post(
+        f"{base_url}/api/complaints/{t2}/review-duplicate",
+        json={"decision": "confirm", "note": "Linked receipt review"},
+        timeout=5,
+    )
+    assert rev_confirm.status_code == 200
+    assert rev_confirm.json()["complaint"]["ai_classification"]["verified_accurate"] is True
+    assert rev_confirm.json()["complaint"]["potential_duplicate_of"] == t1
+    # Both original records and histories preserved (no auto-merge/deletion)
+    assert s_a.get(f"{base_url}/api/complaints/{t1}", timeout=5).status_code == 200
+    assert s_a.get(f"{base_url}/api/complaints/{t2}", timeout=5).status_code == 200
+
+    rev_dismiss = s_adm.post(
+        f"{base_url}/api/complaints/{t2}/review-duplicate",
+        json={"decision": "dismiss", "note": "Separate supplementary exam fee transaction"},
+        timeout=5,
+    )
+    assert rev_dismiss.status_code == 200
+    assert rev_dismiss.json()["complaint"]["potential_duplicate_of"] is None
+    assert rev_dismiss.json()["complaint"]["ai_classification"]["verified_accurate"] is False
+    assert s_a.get(f"{base_url}/api/complaints/{t1}", timeout=5).status_code == 200
+    assert len(rev_dismiss.json()["complaint"]["status_history"]) >= 2
+

@@ -1,4 +1,4 @@
-"""Admin Streamlit views: Dashboard, Analytics, User Provisioning, Departments, Feedback, Reports, Settings."""
+"""Admin Streamlit views: StudyPortal-inspired 2-column Command Center, Analytics, Users, Departments, Feedback, Reports, Settings."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.auth import hash_password, validate_password_strength, verify_password
 from app.config import settings
 from app.models import (
+    AIClassificationRecord,
     Complaint,
     Department,
     Feedback,
@@ -24,14 +25,26 @@ from app.models import (
     User,
 )
 from app.st_ui.shared_views import render_ticket_detail_panel
-from app.st_ui.theme import LANG_CODES, LANG_LABELS, format_dt, render_stat_card, t
+from app.st_ui.theme import (
+    LANG_CODES,
+    LANG_LABELS,
+    _render_raw_html,
+    format_dt,
+    greeting_phrase,
+    render_accent_category_card,
+    render_dark_highlight_card,
+    render_hero_banner,
+    render_pastel_kpi_card,
+    render_rail_item_card,
+    render_stat_card,
+    render_tickets_html_table,
+    t,
+)
 from app.workflows import run_auto_escalation_check
 
 
 def render_admin_dashboard(db: Session, user: User, analytics_only: bool = False) -> None:
-    """Admin Dashboard & Live Analytics powered by actual SQLAlchemy records and Plotly."""
-    heading = t("analytics", "Platform Analytics") if analytics_only else t("dashboard", "Admin Executive Dashboard")
-    st.markdown(f"## {heading}")
+    """Admin Command Center & Live Analytics using StudyPortal-inspired 2-column layout and real DB data."""
     run_auto_escalation_check(db)
     db.commit()
 
@@ -40,19 +53,40 @@ def render_admin_dashboard(db: Session, user: User, analytics_only: bool = False
     total_req = len(complaints)
     resolved_req = sum(1 for c in complaints if c.status in ("Resolved", "Closed"))
     pending_req = total_req - resolved_req
-    avg_sat = round(sum(f.rating for f in feedbacks) / len(feedbacks), 2) if feedbacks else 0.0
+    routed_cnt = sum(1 for c in complaints if c.department_id is not None)
+    routing_rate = round(100 * routed_cnt / total_req) if total_req else 0
+    avg_sat = f"{round(sum(f.rating for f in feedbacks) / len(feedbacks), 2)} / 5" if feedbacks else "No reviews"
 
+    if not analytics_only:
+        render_hero_banner(
+            title=f"{greeting_phrase()}, {user.full_name}!",
+            subtitle=f"Admin Command Center — {total_req} total campus ticket(s), {pending_req} active, {resolved_req} resolved, and {routing_rate}% AI department routing coverage.",
+            eyebrow="Track 1 — Student Triage & Routing Control Tower",
+        )
+        a1, a2, a3 = st.columns(3)
+        if a1.button("Provision Users", type="primary", use_container_width=True, key="adm_hero_users"):
+            st.session_state["nav_page"] = "users"
+            st.rerun()
+        if a2.button("AI Triage Monitor", use_container_width=True, key="adm_hero_ai"):
+            st.session_state["nav_page"] = "ai_triage"
+            st.rerun()
+        if a3.button("Escalations Monitor", use_container_width=True, key="adm_hero_esc"):
+            st.session_state["nav_page"] = "escalations"
+            st.rerun()
+    else:
+        st.markdown(f"## {t('analytics', 'Platform Analytics')}")
+
+    st.markdown("### Platform Overview")
     k1, k2, k3, k4 = st.columns(4)
     with k1:
-        render_stat_card(t("total_requests", "Total Requests"), total_req, "#0b1736")
+        render_pastel_kpi_card(t("total_requests", "Total Requests"), total_req, variant="sky", icon="🗂️")
     with k2:
-        render_stat_card(t("resolved_requests", "Resolved Requests"), resolved_req, "#16a34a")
+        render_pastel_kpi_card(t("resolved_requests", "Resolved Requests"), resolved_req, variant="mint", icon="✅")
     with k3:
-        render_stat_card(t("pending_requests", "Pending Requests"), pending_req, "#d97706")
+        render_pastel_kpi_card(t("pending_requests", "Pending Requests"), pending_req, variant="amber", icon="🕒")
     with k4:
-        render_stat_card(t("avg_satisfaction", "Avg Satisfaction"), f"{avg_sat} / 5" if feedbacks else "No reviews", "#2563eb")
+        render_pastel_kpi_card(t("avg_satisfaction", "Avg Satisfaction"), avg_sat, variant="lavender", icon="⭐")
 
-    # Weekly Trends (last 7 days)
     today = datetime.now(timezone.utc).date()
     days = [today - timedelta(days=offset) for offset in range(6, -1, -1)]
     labels = [d.strftime("%b %d") for d in days]
@@ -68,55 +102,204 @@ def render_admin_dashboard(db: Session, user: User, analytics_only: bool = False
         cat_counts[c.category] = cat_counts.get(c.category, 0) + 1
         prio_counts[c.priority] = prio_counts.get(c.priority, 0) + 1
 
-    ch1, ch2 = st.columns(2)
-    with ch1:
-        fig_week = go.Figure()
-        fig_week.add_trace(go.Scatter(x=labels, y=submitted_counts, mode="lines+markers", name="Submitted", line=dict(color="#2563eb", width=3)))
-        fig_week.add_trace(go.Scatter(x=labels, y=resolved_counts, mode="lines+markers", name="Resolved", line=dict(color="#16a34a", width=3)))
-        fig_week.update_layout(title="Weekly Request & Resolution Trends", height=330, margin=dict(l=20, r=20, t=45, b=20))
-        st.plotly_chart(fig_week, use_container_width=True)
-    with ch2:
-        if dept_counts:
-            fig_dept = px.bar(
-                x=list(dept_counts.keys()),
-                y=list(dept_counts.values()),
-                title="Department-wise Complaints",
-                labels={"x": "Department", "y": "Tickets"},
-                color_discrete_sequence=["#0b1736"],
-            )
-            fig_dept.update_layout(height=330, margin=dict(l=20, r=20, t=45, b=20))
-            st.plotly_chart(fig_dept, use_container_width=True)
+    if analytics_only:
+        ch1, ch2 = st.columns(2)
+        with ch1:
+            with st.container(border=True):
+                fig_week = go.Figure()
+                fig_week.add_trace(go.Scatter(x=labels, y=submitted_counts, mode="lines+markers", name="Submitted", line=dict(color="#2563eb", width=3)))
+                fig_week.add_trace(go.Scatter(x=labels, y=resolved_counts, mode="lines+markers", name="Resolved", line=dict(color="#16a34a", width=3)))
+                fig_week.update_layout(title="Weekly Request & Resolution Trends", height=320, margin=dict(l=20, r=20, t=48, b=20))
+                st.plotly_chart(fig_week, use_container_width=True, config={"displayModeBar": False})
+        with ch2:
+            with st.container(border=True):
+                if dept_counts:
+                    fig_dept = px.bar(
+                        x=list(dept_counts.keys()),
+                        y=list(dept_counts.values()),
+                        title="Department-wise Complaints",
+                        labels={"x": "Department", "y": "Tickets"},
+                        color_discrete_sequence=["#0b1736"],
+                    )
+                    fig_dept.update_layout(height=320, margin=dict(l=20, r=20, t=48, b=20))
+                    st.plotly_chart(fig_dept, use_container_width=True, config={"displayModeBar": False})
 
-    ch3, ch4 = st.columns(2)
-    with ch3:
-        if cat_counts:
-            fig_cat = px.bar(
-                y=list(cat_counts.keys()),
-                x=list(cat_counts.values()),
-                orientation="h",
-                title="Complaint Categories",
-                labels={"x": "Tickets", "y": "Category"},
-                color_discrete_sequence=["#2563eb"],
+        ch3, ch4 = st.columns(2)
+        with ch3:
+            with st.container(border=True):
+                if cat_counts:
+                    fig_cat = px.bar(
+                        y=list(cat_counts.keys()),
+                        x=list(cat_counts.values()),
+                        orientation="h",
+                        title="Complaint Categories",
+                        labels={"x": "Tickets", "y": "Category"},
+                        color_discrete_sequence=["#2563eb"],
+                    )
+                    fig_cat.update_layout(height=320, margin=dict(l=20, r=20, t=48, b=20))
+                    st.plotly_chart(fig_cat, use_container_width=True, config={"displayModeBar": False})
+        with ch4:
+            with st.container(border=True):
+                fig_prio = px.pie(
+                    names=list(prio_counts.keys()),
+                    values=list(prio_counts.values()),
+                    hole=0.45,
+                    title="Priority Distribution",
+                    color=list(prio_counts.keys()),
+                    color_discrete_map={"High": "#dc2626", "Medium": "#d97706", "Low": "#16a34a"},
+                )
+                fig_prio.update_layout(height=320, margin=dict(l=20, r=20, t=48, b=20))
+                st.plotly_chart(fig_prio, use_container_width=True, config={"displayModeBar": False})
+        return
+
+    # Asymmetric 2-Column Command Body
+    main_col, rail_col = st.columns([2.15, 1.0], gap="large")
+
+    with main_col:
+        # Top-accented Department Workload Cards (top 4 departments from live DB)
+        st.markdown("### Active Department Workloads")
+        depts = db.query(Department).order_by(Department.name.asc()).all()
+        dept_perf = []
+        for d in depts:
+            dc = [c for c in complaints if c.department_id == d.id]
+            if dc:
+                dept_perf.append((d, dc))
+        dept_perf.sort(key=lambda pair: len(pair[1]), reverse=True)
+        accents = ["#2563eb", "#7c3aed", "#10b981", "#f59e0b"]
+        top_depts = dept_perf[:4]
+        for r_idx in range(0, len(top_depts), 2):
+            pair = top_depts[r_idx : r_idx + 2]
+            cols = st.columns(2)
+            for idx, (col, (d_obj, dc)) in enumerate(zip(cols, pair)):
+                d_done = sum(1 for c in dc if c.status in ("Resolved", "Closed"))
+                d_pct = round(100 * d_done / len(dc)) if dc else 0
+                d_esc = sum(1 for c in dc if c.status == "Escalated" or c.priority == "High")
+                with col:
+                    render_accent_category_card(
+                        title=d_obj.name,
+                        subtitle=f"Group: {d_obj.assignment_group} • SLA {d_obj.default_sla_hours}h",
+                        badge_text=f"{len(dc)} Tickets",
+                        accent_color=accents[(r_idx + idx) % len(accents)],
+                        progress_pct=d_pct,
+                        footer_left=f"{d_esc} High/Escalated",
+                        footer_right=f"{d_pct}% Resolved",
+                    )
+
+        # Charts 2x2
+        ch1, ch2 = st.columns(2)
+        with ch1:
+            with st.container(border=True):
+                fig_week = go.Figure()
+                fig_week.add_trace(go.Scatter(x=labels, y=submitted_counts, mode="lines+markers", name="Submitted", line=dict(color="#2563eb", width=3)))
+                fig_week.add_trace(go.Scatter(x=labels, y=resolved_counts, mode="lines+markers", name="Resolved", line=dict(color="#16a34a", width=3)))
+                fig_week.update_layout(title="Weekly Request Trends", height=290, margin=dict(l=16, r=16, t=46, b=16))
+                st.plotly_chart(fig_week, use_container_width=True, config={"displayModeBar": False})
+        with ch2:
+            with st.container(border=True):
+                fig_prio = px.pie(
+                    names=list(prio_counts.keys()),
+                    values=list(prio_counts.values()),
+                    hole=0.45,
+                    title="Priority Distribution",
+                    color=list(prio_counts.keys()),
+                    color_discrete_map={"High": "#dc2626", "Medium": "#d97706", "Low": "#16a34a"},
+                )
+                fig_prio.update_layout(height=290, margin=dict(l=16, r=16, t=46, b=16))
+                st.plotly_chart(fig_prio, use_container_width=True, config={"displayModeBar": False})
+
+        ch3, ch4 = st.columns(2)
+        with ch3:
+            with st.container(border=True):
+                if dept_counts:
+                    fig_dept = px.bar(
+                        x=list(dept_counts.keys()),
+                        y=list(dept_counts.values()),
+                        title="Department-wise Complaints",
+                        labels={"x": "Department", "y": "Tickets"},
+                        color_discrete_sequence=["#0b1736"],
+                    )
+                    fig_dept.update_layout(height=290, margin=dict(l=16, r=16, t=46, b=16))
+                    st.plotly_chart(fig_dept, use_container_width=True, config={"displayModeBar": False})
+        with ch4:
+            with st.container(border=True):
+                if cat_counts:
+                    fig_cat = px.bar(
+                        y=list(cat_counts.keys()),
+                        x=list(cat_counts.values()),
+                        orientation="h",
+                        title="Complaint Categories",
+                        labels={"x": "Tickets", "y": "Category"},
+                        color_discrete_sequence=["#2563eb"],
+                    )
+                    fig_cat.update_layout(height=290, margin=dict(l=16, r=16, t=46, b=16))
+                    st.plotly_chart(fig_cat, use_container_width=True, config={"displayModeBar": False})
+
+        st.markdown("### All Campus Complaints")
+        if complaints:
+            render_tickets_html_table(complaints[:12], show_department=True, show_reporter=True, show_duplicate_flag=True)
+            sel = st.selectbox("Inspect / Update Any Ticket", [c.ticket_id for c in complaints], key="admin_dash_ticket_sel")
+            if sel:
+                render_ticket_detail_panel(db, user, sel, key_prefix="adash")
+
+    with rail_col:
+        st.markdown("### Escalation & Human Review Watch")
+        flagged = [
+            c for c in complaints
+            if c.status == "Escalated" or c.is_flagged_human_review or (c.priority == "High" and c.status not in ("Resolved", "Closed"))
+        ][:3]
+        if flagged:
+            for fc in flagged:
+                render_rail_item_card(
+                    title=f"{fc.ticket_id}: {(fc.title or '')[:38]}",
+                    meta=f"{fc.status} • {fc.department.name if fc.department else 'Unassigned'}",
+                    badge_bg="#ffe4e6",
+                    badge_fg="#be123c",
+                    icon="🚨",
+                )
+        else:
+            render_rail_item_card(
+                title="No Critical Escalations",
+                meta="All campus SLA rules are currently healthy.",
+                badge_bg="#ecfdf5",
+                badge_fg="#15803d",
+                icon="✅",
             )
-            fig_cat.update_layout(height=330, margin=dict(l=20, r=20, t=45, b=20))
-            st.plotly_chart(fig_cat, use_container_width=True)
-    with ch4:
-        fig_prio = px.pie(
-            names=list(prio_counts.keys()),
-            values=list(prio_counts.values()),
-            hole=0.45,
-            title="Priority Distribution",
-            color=list(prio_counts.keys()),
-            color_discrete_map={"High": "#dc2626", "Medium": "#d97706", "Low": "#16a34a"},
+
+        if st.button("Open Escalations Monitor", use_container_width=True, key="adm_rail_esc"):
+            st.session_state["nav_page"] = "escalations"
+            st.rerun()
+
+        ai_cnt = db.query(AIClassificationRecord).count()
+        render_dark_highlight_card(
+            eyebrow="AI Auto-Routing Success Rate",
+            big_value=f"{routing_rate}%",
+            subtext=f"{routed_cnt}/{total_req} complaints routed cleanly • {ai_cnt} recorded AI triage run(s).",
         )
-        fig_prio.update_layout(height=330, margin=dict(l=20, r=20, t=45, b=20))
-        st.plotly_chart(fig_prio, use_container_width=True)
 
-    if not analytics_only and complaints:
-        st.markdown("### All Campus Complaints (Quick Inspector)")
-        sel = st.selectbox("Inspect / Update Any Ticket", [c.ticket_id for c in complaints], key="admin_dash_ticket_sel")
-        if sel:
-            render_ticket_detail_panel(db, user, sel, key_prefix="adash")
+        st.markdown("### Governance & Exports")
+        _render_raw_html(
+            """
+            <div class="edu-kb-card">
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+                    <span style="background:#eff6ff;color:#1d4ed8;padding:4px 8px;border-radius:8px;">⚙️</span>
+                    <strong style="color:#0b1736;font-size:0.98rem;">Admin Quick Controls</strong>
+                </div>
+                <div class="edu-kb-row"><span>Provision Student/Staff/Admin</span><span style="color:#94a3b8;">&rsaquo;</span></div>
+                <div class="edu-kb-row"><span>Campus Navigation Manager</span><span style="color:#94a3b8;">&rsaquo;</span></div>
+                <div class="edu-kb-row"><span>SLA Policies &amp; CSV Export</span><span style="color:#94a3b8;">&rsaquo;</span></div>
+            </div>
+            """
+        )
+        c_rep, c_set = st.columns(2)
+        if c_rep.button("Export Reports", key="adm_bot_rep", use_container_width=True):
+            st.session_state["nav_page"] = "reports"
+            st.rerun()
+        if c_set.button("SLA & Settings", key="adm_bot_set", use_container_width=True):
+            st.session_state["nav_page"] = "settings"
+            st.rerun()
+        if st.button("Open AI Triage Dashboard", type="primary", key="adm_bot_ai", use_container_width=True):
+            st.session_state["nav_page"] = "ai_triage"
+            st.rerun()
 
 
 def render_admin_users(db: Session, user: User) -> None:
@@ -211,8 +394,7 @@ def render_admin_users(db: Session, user: User) -> None:
         })
     st.dataframe(rows, use_container_width=True, hide_index=True)
 
-    # Toggle Active / Staff Dept Reassignment
-    st.markdown("### Manage Account Status / Staff Department")
+    st.markdown("### Manage Account Status")
     m1, m2 = st.columns(2)
     other_users = [u for u in all_users if u.id != user.id]
     if other_users:
@@ -315,7 +497,7 @@ def render_admin_feedback(db: Session, user: User) -> None:
             color_discrete_sequence=["#2563eb"],
         )
         fig.update_yaxes(range=[0, 5.2])
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
         rows = [
             {
@@ -397,7 +579,7 @@ def render_admin_settings(db: Session, user: User) -> None:
         "environment": settings.ENV,
         "database_backend": "PostgreSQL" if settings.DATABASE_URL.startswith("postgres") else "SQLite",
         "persistent_db_attachment_blobs": True,
-        "openai_triage_and_whisper_configured": bool(settings.OPENAI_API_KEY),
+        "openai_ai_configured": bool(settings.OPENAI_API_KEY),
         "gemini_configured": bool(settings.GEMINI_API_KEY),
         "translation_api_configured": bool(settings.TRANSLATE_API_KEY or settings.GEMINI_API_KEY or settings.OPENAI_API_KEY),
         "google_oauth_configured": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),

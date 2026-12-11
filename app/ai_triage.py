@@ -227,6 +227,91 @@ class TfidfNaiveBayesClassifier:
         return best_cls[0], float(best_cls[1])
 
 
+_ACTIVE_DUPLICATE_STATUSES = {"Submitted", "Assigned", "In Progress", "Escalated"}
+
+_PHRASE_REPLACEMENTS = (
+    ("hall ticket", "hallticket"),
+    ("admit card", "hallticket"),
+    ("wi-fi", "wifi"),
+    ("wi fi", "wifi"),
+    ("mark sheet", "marksheet"),
+    ("score card", "marksheet"),
+    ("id card", "idcard"),
+    ("not showing", "missing"),
+    ("not reflected", "missing"),
+    ("not updated", "unupdated"),
+    ("not working", "broken"),
+)
+
+_SYNONYM_MAP = {
+    "exam": "exam", "exams": "exam", "examination": "exam", "examinations": "exam",
+    "fee": "fee", "fees": "fee", "tuition": "fee", "dues": "fee",
+    "pay": "pay", "paid": "pay", "paying": "pay", "payment": "pay", "payments": "pay",
+    "receipt": "receipt", "receipts": "receipt", "challan": "receipt", "invoice": "receipt", "transaction": "receipt",
+    "show": "show", "shows": "show", "showing": "show", "shown": "show", "visible": "show",
+    "reflect": "show", "reflected": "show", "reflecting": "show", "appear": "show", "appeared": "show",
+    "update": "update", "updates": "update", "updated": "update", "updating": "update",
+    "missing": "missing", "unupdated": "missing", "absent": "missing", "uncredited": "missing", "pending": "missing",
+    "wifi": "wifi", "internet": "wifi", "network": "wifi", "broadband": "wifi", "hotspot": "wifi",
+    "disconnect": "disconnect", "disconnected": "disconnect", "disconnecting": "disconnect",
+    "drop": "disconnect", "drops": "disconnect", "dropping": "disconnect", "unstable": "disconnect", "outage": "disconnect",
+    "attendance": "attendance", "attended": "attendance", "present": "attendance",
+    "marks": "marks", "mark": "marks", "score": "marks", "scores": "marks", "grade": "marks", "grades": "marks", "result": "marks", "results": "marks", "marksheet": "marks",
+    "hostel": "hostel", "dorm": "hostel", "dormitory": "hostel",
+    "room": "room", "rooms": "room",
+    "leak": "leak", "leaks": "leak", "leaking": "leak", "leakage": "leak", "dripping": "leak",
+    "broken": "broken", "damaged": "broken", "faulty": "broken", "malfunction": "broken",
+    "issue": "issue", "issues": "issue", "problem": "issue", "problems": "issue", "error": "issue", "errors": "issue", "fail": "issue", "failed": "issue", "failing": "issue",
+    "unable": "unable", "cannot": "unable", "cant": "unable",
+    "bus": "transport", "shuttle": "transport", "transport": "transport", "transportation": "transport",
+    "delay": "delay", "delayed": "delay", "delays": "delay", "late": "delay",
+    "scholarship": "scholarship", "scholarships": "scholarship", "stipend": "scholarship",
+    "credit": "credit", "credited": "credit", "disburse": "credit", "disbursed": "credit", "disbursement": "credit", "released": "credit",
+    "reval": "reval", "revaluation": "reval", "recheck": "reval", "rechecking": "reval", "recounting": "reval",
+    "certificate": "certificate", "certificates": "certificate", "transcript": "certificate", "transcripts": "certificate",
+    "portal": "portal", "website": "portal", "site": "portal", "erp": "portal", "lms": "portal", "system": "portal",
+    "login": "login", "signin": "login", "logged": "login",
+    "locked": "locked", "blocked": "locked", "suspended": "locked", "denied": "locked", "disabled": "locked",
+    "library": "library", "book": "library", "books": "library",
+}
+
+
+_DUP_EXTRA_STOPWORDS = {
+    "student", "students", "college", "campus", "yesterday", "today",
+    "still", "since", "days", "day", "week", "weeks", "very", "even",
+    "already", "trying", "tried", "please", "kindly", "help", "request",
+}
+
+
+def _normalize_dup_token(token: str) -> str:
+    if token in _SYNONYM_MAP:
+        return _SYNONYM_MAP[token]
+    stemmed = token
+    if len(token) > 5 and token.endswith("ing"):
+        stemmed = token[:-3]
+    elif len(token) > 4 and token.endswith("ed"):
+        stemmed = token[:-2]
+    elif len(token) > 4 and token.endswith("es"):
+        stemmed = token[:-2]
+    elif len(token) > 4 and token.endswith("s"):
+        stemmed = token[:-1]
+    return _SYNONYM_MAP.get(stemmed, stemmed)
+
+
+def _semantic_tokens(text: str) -> tuple[list[str], list[str]]:
+    low = (text or "").lower()
+    for src, dst in _PHRASE_REPLACEMENTS:
+        low = low.replace(src, f" {dst} ")
+    raw_words = re.findall(r"[a-z0-9]+", low)
+    words = [
+        _normalize_dup_token(w)
+        for w in raw_words
+        if w not in STOPWORDS and w not in _DUP_EXTRA_STOPWORDS and len(w) > 1
+    ]
+    bigrams = [f"{words[i]}_{words[i + 1]}" for i in range(len(words) - 1)]
+    return words, bigrams
+
+
 def _tfidf_cosine_similarity(text_a: str, text_b: str) -> float:
     toks_a = _tokenize(text_a)
     toks_b = _tokenize(text_b)
@@ -240,6 +325,57 @@ def _tfidf_cosine_similarity(text_a: str, text_b: str) -> float:
     if norm_a == 0.0 or norm_b == 0.0:
         return 0.0
     return dot / (norm_a * norm_b)
+
+
+def _cosine_weighted(ca: Counter[str], cb: Counter[str], idf: dict[str, float]) -> float:
+    if not ca or not cb:
+        return 0.0
+    va = {t: cnt * idf.get(t, 1.0) for t, cnt in ca.items()}
+    vb = {t: cnt * idf.get(t, 1.0) for t, cnt in cb.items()}
+    na = math.sqrt(sum(v * v for v in va.values()))
+    nb = math.sqrt(sum(v * v for v in vb.values()))
+    if na == 0.0 or nb == 0.0:
+        return 0.0
+    common = set(va.keys()) & set(vb.keys())
+    return sum(va[t] * vb[t] for t in common) / (na * nb)
+
+
+def _corpus_duplicate_similarities(query_text: str, candidate_texts: list[str]) -> list[float]:
+    """Compute semantic unigram/bigram cosine + Jaccard similarity without downweighting small-history matches."""
+    q_uni, q_bi = _semantic_tokens(query_text)
+    if not q_uni or not candidate_texts:
+        return [0.0 for _ in candidate_texts]
+
+    cand_parsed = [_semantic_tokens(txt) for txt in candidate_texts]
+    # Only apply corpus IDF when comparing against >= 4 historical tickets so small student histories don't penalize shared terms.
+    if len(candidate_texts) >= 4:
+        df: Counter[str] = Counter()
+        all_unis = [q_uni] + [u for u, _ in cand_parsed]
+        for doc in all_unis:
+            for t in set(doc):
+                df[t] += 1
+        n_docs = len(all_unis)
+        idf = {t: math.log((1.0 + n_docs) / (1.0 + freq)) + 1.0 for t, freq in df.items()}
+    else:
+        idf = {}
+
+    q_uni_tf = Counter(q_uni)
+    q_bi_tf = Counter(q_bi)
+    q_uni_set = set(q_uni)
+
+    scores: list[float] = []
+    for c_uni, c_bi in cand_parsed:
+        if not c_uni:
+            scores.append(0.0)
+            continue
+        uni_cos = _cosine_weighted(q_uni_tf, Counter(c_uni), idf)
+        bi_cos = _cosine_weighted(q_bi_tf, Counter(c_bi), {}) if (q_bi and c_bi) else 0.0
+        c_uni_set = set(c_uni)
+        union_len = len(q_uni_set | c_uni_set)
+        jacc = (len(q_uni_set & c_uni_set) / union_len) if union_len else 0.0
+        blended = min(1.0, (0.62 * uni_cos) + (0.16 * bi_cos) + (0.22 * jacc))
+        scores.append(blended)
+    return scores
 
 
 class AITriageEngine:
@@ -380,26 +516,112 @@ class AITriageEngine:
             "signals": high_hits[:4] + distress_hits[:3] + frustration_hits[:3],
         }
 
-    def detect_duplicate(self, text: str, db: Session, exclude_ticket_id: str | None = None) -> tuple[Optional[str], Optional[float]]:
-        """Compare incoming complaint against existing recent complaints using cosine similarity."""
-        existing = (
-            db.query(Complaint)
-            .order_by(Complaint.created_at.desc())
-            .limit(150)
-            .all()
-        )
-        best_ticket = None
-        best_score = 0.0
-        for c in existing:
-            if c.ticket_id == exclude_ticket_id:
+    def find_duplicate_candidates(
+        self,
+        text: str,
+        db: Session,
+        category: Optional[str] = None,
+        department_id: Optional[int] = None,
+        viewer_user_id: Optional[int] = None,
+        viewer_role: str = "student",
+        exclude_ticket_id: Optional[str] = None,
+        limit: int = 3,
+        threshold: float = 0.45,
+    ) -> list[dict[str, Any]]:
+        """Find possible duplicate complaints using semantic text similarity and metadata while enforcing role privacy."""
+        query = db.query(Complaint)
+        if viewer_role == "student":
+            # Enforce student privacy: only compare against complaints this student owns.
+            if viewer_user_id is None:
+                return []
+            query = query.filter(Complaint.student_id == viewer_user_id)
+        elif viewer_role == "staff" and department_id is not None:
+            query = query.filter(Complaint.department_id == department_id)
+
+        if exclude_ticket_id:
+            query = query.filter(Complaint.ticket_id != exclude_ticket_id)
+
+        existing = query.order_by(Complaint.created_at.desc()).limit(200).all()
+        if not existing:
+            return []
+
+        cand_texts = [f"{c.title} {c.translated_description_en or c.description}" for c in existing]
+        raw_scores = _corpus_duplicate_similarities(text, cand_texts)
+        dept_names = {d.id: d.name for d in db.query(Department).all()}
+
+        check_category = category if (category and category != "Auto") else None
+        candidates: list[dict[str, Any]] = []
+        for c, raw_sim in zip(existing, raw_scores):
+            if raw_sim < 0.20:
                 continue
-            cand_text = f"{c.title} {c.translated_description_en or c.description}"
-            sim = _tfidf_cosine_similarity(text, cand_text)
-            if sim > best_score:
-                best_score = sim
-                best_ticket = c.ticket_id
-        if best_ticket and best_score >= 0.42:
-            return best_ticket, round(best_score, 3)
+            adjusted = raw_sim
+            same_category = bool(check_category and c.category == check_category)
+            same_department = bool(department_id and c.department_id == department_id)
+            diff_category = bool(check_category and c.category and c.category != check_category)
+            if same_category:
+                adjusted += 0.08
+            elif diff_category:
+                # Penalize cross-category matches so complaints across distinct categories require near-exact overlap.
+                adjusted -= 0.25
+            if same_department:
+                adjusted += 0.05
+
+            effective_score = max(0.0, min(1.0, adjusted))
+            is_active = c.status in _ACTIVE_DUPLICATE_STATUSES
+            # Active same-category complaints use threshold; resolved/closed or cross-category require stronger overlap.
+            required = threshold if is_active else max(threshold, 0.72)
+            if diff_category:
+                required = max(required, 0.68)
+            if effective_score < required or raw_sim < 0.30:
+                continue
+
+            desc_preview = (c.description or c.translated_description_en or "").strip()
+            if len(desc_preview) > 220:
+                desc_preview = desc_preview[:217].rstrip() + "..."
+            candidates.append(
+                {
+                    "ticket_id": c.ticket_id,
+                    "title": c.title,
+                    "description": desc_preview,
+                    "category": c.category,
+                    "department": dept_names.get(c.department_id, "General Support"),
+                    "department_id": c.department_id,
+                    "priority": c.priority,
+                    "status": c.status,
+                    "similarity_score": round(effective_score, 3),
+                    "raw_similarity": round(raw_sim, 3),
+                    "same_category": same_category,
+                    "is_active": is_active,
+                    "created_at": c.created_at.isoformat() if c.created_at else None,
+                }
+            )
+
+        candidates.sort(key=lambda item: (1 if item["is_active"] else 0, item["similarity_score"]), reverse=True)
+        return candidates[:max(1, limit)]
+
+    def detect_duplicate(
+        self,
+        text: str,
+        db: Session,
+        exclude_ticket_id: str | None = None,
+        category: Optional[str] = None,
+        department_id: Optional[int] = None,
+        viewer_user_id: Optional[int] = None,
+        viewer_role: str = "student",
+    ) -> tuple[Optional[str], Optional[float]]:
+        """Return the top duplicate ticket ID and similarity score within the viewer's authorized scope."""
+        candidates = self.find_duplicate_candidates(
+            text=text,
+            db=db,
+            category=category,
+            department_id=department_id,
+            viewer_user_id=viewer_user_id,
+            viewer_role=viewer_role,
+            exclude_ticket_id=exclude_ticket_id,
+            limit=1,
+        )
+        if candidates:
+            return candidates[0]["ticket_id"], candidates[0]["similarity_score"]
         return None, None
 
     def _try_external_llm(self, text: str) -> Optional[dict[str, Any]]:
@@ -482,6 +704,9 @@ class AITriageEngine:
         db: Session,
         requested_category: Optional[str] = None,
         requested_priority: Optional[str] = None,
+        student_id: Optional[int] = None,
+        viewer_role: str = "student",
+        requested_department_id: Optional[int] = None,
     ) -> dict[str, Any]:
         """Run full AI triage pipeline: category, priority, department, sentiment, urgency, duplicates, SLA."""
         t0 = time.perf_counter()
@@ -504,9 +729,27 @@ class AITriageEngine:
         sentiment_info = self.analyze_sentiment_and_urgency(combined_text, final_category)
         final_priority = requested_priority if requested_priority in ("High", "Medium", "Low") else sentiment_info["priority"]
 
-        dup_ticket_id, dup_score = self.detect_duplicate(combined_text, db)
+        dept_obj = (
+            db.query(Department).filter(Department.id == requested_department_id).first()
+            if requested_department_id
+            else None
+        )
+        if not dept_obj:
+            dept_obj = db.query(Department).filter(Department.name == department_name).first()
+        else:
+            department_name = dept_obj.name
 
-        dept_obj = db.query(Department).filter(Department.name == department_name).first()
+        dup_candidates = self.find_duplicate_candidates(
+            text=combined_text,
+            db=db,
+            category=final_category,
+            department_id=dept_obj.id if dept_obj else None,
+            viewer_user_id=student_id,
+            viewer_role=viewer_role,
+        )
+        dup_ticket_id = dup_candidates[0]["ticket_id"] if dup_candidates else None
+        dup_score = dup_candidates[0]["similarity_score"] if dup_candidates else None
+
         expected_at, sla_deadline_at = self.predict_resolution_deadline(db, final_category, final_priority, dept_obj)
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -527,6 +770,7 @@ class AITriageEngine:
             "is_flagged_human_review": sentiment_info["is_flagged_human_review"],
             "duplicate_ticket_id": dup_ticket_id,
             "duplicate_score": dup_score,
+            "duplicate_candidates": dup_candidates,
             "expected_resolution_at": expected_at,
             "sla_deadline_at": sla_deadline_at,
             "classification_time_ms": elapsed_ms,

@@ -23,7 +23,6 @@ from streamlit.testing.v1 import AppTest
 from app.database import SessionLocal, init_db
 from app.models import Attachment, Complaint, Feedback, KnowledgeBaseArticle, Notification, User
 from app.seed import seed_database
-from app.voice_stt import transcribe_audio_bytes
 
 APP_PATH = str(ROOT_DIR / "streamlit_app.py")
 
@@ -62,6 +61,12 @@ def test_streamlit_signin_and_7_languages():
     all_md = "\n".join(m.value for m in at.markdown)
     assert "EduMate" in all_md
     assert "Sign Up" not in all_md
+    # Single-row Demo Presentation Accounts (One-Click Fill) buttons exist in development mode
+    all_btn_labels = [b.label for b in at.button]
+    assert "Student" in all_btn_labels
+    assert "Staff (Exam Cell)" in all_btn_labels
+    assert "Staff (Academics)" in all_btn_labels
+    assert "Admin" in all_btn_labels
 
     # Switch language across 7 languages without crashing
     lang_sb = at.selectbox(key="auth_lang_picker")
@@ -71,15 +76,62 @@ def test_streamlit_signin_and_7_languages():
         assert not at.exception
 
 
+def test_streamlit_demo_accounts_fill_only_and_production_guard(monkeypatch):
+    _init_seed()
+    # 1. Selecting a Demo Account fills email/password WITHOUT auto-login
+    at = AppTest.from_file(APP_PATH)
+    at.run(timeout=20)
+    assert "user_id" not in at.session_state
+
+    at.button(key="fill_demo_student@edumate.edu").click().run(timeout=20)
+    assert not at.exception
+    assert "user_id" not in at.session_state  # must NOT auto-login
+    assert at.text_input(key="login_email").value == "student@edumate.edu"
+    assert at.text_input(key="login_password").value == "Student@123"
+
+    # Wrong password rejected even if email is filled
+    at.text_input(key="login_password").set_value("WrongPass!99")
+    sign_in_btn = [b for b in at.button if "st_signin_form" in (b.key or "")][0]
+    sign_in_btn.click().run(timeout=20)
+    assert not at.exception
+    assert "user_id" not in at.session_state
+    assert len(at.error) >= 1
+
+    # Valid credentials + manual Sign In click logs user in
+    at.button(key="fill_demo_admin@edumate.edu").click().run(timeout=20)
+    assert "user_id" not in at.session_state
+    sign_in_btn = [b for b in at.button if "st_signin_form" in (b.key or "")][0]
+    sign_in_btn.click().run(timeout=20)
+    assert not at.exception
+    assert at.session_state["user_role"] == "admin"
+
+    # 2. Production mode hides Demo Accounts unless EDUMATE_ENABLE_DEMO_ACCOUNTS=true
+    monkeypatch.setenv("EDUMATE_ENV", "production")
+    monkeypatch.delenv("EDUMATE_ENABLE_DEMO_ACCOUNTS", raising=False)
+    at_prod = AppTest.from_file(APP_PATH)
+    at_prod.run(timeout=20)
+    assert not at_prod.exception
+    assert not any((b.key or "").startswith("fill_demo_") for b in at_prod.button)
+
+    # Production mode intentionally enabled exposes single-row fill buttons again (fill-only)
+    monkeypatch.setenv("EDUMATE_ENABLE_DEMO_ACCOUNTS", "true")
+    at_prod_demo = AppTest.from_file(APP_PATH)
+    at_prod_demo.run(timeout=20)
+    assert not at_prod_demo.exception
+    assert any((b.key or "").startswith("fill_demo_") for b in at_prod_demo.button)
+
+
 def test_streamlit_student_workflow_submit_kb_ai_nav_and_feedback():
     _init_seed()
     at = AppTest.from_file(APP_PATH)
     at = _login_via_ui(at, "student@edumate.edu", "Student@123")
     assert at.session_state["user_role"] == "student"
 
-    # Navigate to Submit Complaint page
+    # Navigate to Submit Complaint page and confirm no audio recording/voice UI remains
     at.sidebar.button(key="nav_btn_submit_complaint").click().run(timeout=20)
     assert not at.exception
+    assert not any("Voice Complaint" in (exp.label or "") for exp in at.expander)
+    assert not (ROOT_DIR / "app" / "voice_stt.py").exists()
 
     # Submit typed complaint through UI
     at.text_input(key="submit_title").set_value("Exam hall ticket portal error in Streamlit test")
@@ -95,6 +147,7 @@ def test_streamlit_student_workflow_submit_kb_ai_nav_and_feedback():
     try:
         comp = db.query(Complaint).filter(Complaint.ticket_id == created_tid).first()
         assert comp is not None
+        assert comp.submission_channel == "web"
         assert comp.priority in ("High", "Medium", "Low")
         assert comp.department_id is not None
     finally:
@@ -204,11 +257,61 @@ def test_streamlit_staff_and_admin_workflows_and_db_attachments():
         db.close()
 
 
-def test_voice_stt_honest_fallback_without_keys(monkeypatch):
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    res = transcribe_audio_bytes(b"RIFF....WAVEfmt ", language_code="te")
-    assert res["transcribed"] is False
-    assert res["provider"] == "unconfigured"
-    msg = res.get("notice") or res.get("error") or ""
-    assert "OPENAI_API_KEY" in msg or "not configured" in msg.lower()
+def test_streamlit_duplicate_warning_and_staff_review():
+    at = AppTest.from_file(APP_PATH)
+    at = _login_via_ui(at, "student@edumate.edu", "Student@123")
+    at.sidebar.button(key="nav_btn_submit_complaint").click().run(timeout=20)
+
+    # First complaint
+    at.text_input(key="submit_title").input("Hostel Wi-Fi keeps disconnecting in Block C").run(timeout=15)
+    at.text_area(key="submit_desc").input(
+        "The campus wifi network keeps dropping every few minutes inside my hostel room in Block C."
+    ).run(timeout=15)
+    at.selectbox(key="submit_cat").select("Technical Support").run(timeout=15)
+    for b in at.button:
+        if b.label == "Submit Complaint":
+            b.click().run(timeout=25)
+            break
+    first_tid = at.session_state["last_created_ticket"]
+    assert first_tid
+
+    # Enter semantically similar second complaint -> warning must appear BEFORE final submission
+    at.text_input(key="submit_title").input("Internet outage in hostel room").run(timeout=15)
+    at.text_area(key="submit_desc").input(
+        "My hostel room wifi broadband keeps disconnecting continuously every few minutes."
+    ).run(timeout=15)
+    assert any("Possible Duplicate Complaint Detected" in w.value for w in at.warning)
+
+    # Student clicks "View Existing Complaint"
+    view_btn = next((b for b in at.button if b.key == f"view_dup_{first_tid}"), None)
+    assert view_btn is not None
+    view_btn.click().run(timeout=20)
+    assert any(f"Existing Complaint Preview: `{first_tid}`" in md.value for md in at.markdown)
+
+    # Student continues and submits separate complaint despite warning
+    for b in at.button:
+        if b.label == "Submit Complaint":
+            b.click().run(timeout=25)
+            break
+    second_tid = at.session_state["last_created_ticket"]
+    assert second_tid != first_tid
+
+    # Admin inspects suspected duplicate and dismisses as separate issue without merging
+    at_admin = AppTest.from_file(APP_PATH)
+    at_admin = _login_via_ui(at_admin, "admin@edumate.edu", "Admin@123")
+    at_admin.selectbox(key="admin_dash_ticket_sel").select(second_tid).run(timeout=20)
+    assert any("Suspected Duplicate Review" in md.value for md in at_admin.markdown)
+
+    dismiss_btn = next((b for b in at_admin.button if b.key == f"adash_dup_dismiss_{second_tid}"), None)
+    assert dismiss_btn is not None
+    dismiss_btn.click().run(timeout=20)
+
+    db = SessionLocal()
+    try:
+        c1 = db.query(Complaint).filter(Complaint.ticket_id == first_tid).first()
+        c2 = db.query(Complaint).filter(Complaint.ticket_id == second_tid).first()
+        assert c1 is not None and c2 is not None
+        assert c2.potential_duplicate_of is None
+    finally:
+        db.close()
+

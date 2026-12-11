@@ -1,7 +1,8 @@
-"""Student Streamlit views: Dashboard, My Requests, Unified Submit + Voice Complaint, Ask AI, KB, Feedback."""
+"""Student Streamlit views: Dashboard (StudyPortal-inspired 2-col layout), Requests, Submit+Voice, AI, KB, Feedback."""
 
 from __future__ import annotations
 
+import html
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,44 +21,30 @@ from app.models import (
     Department,
     Feedback,
     KnowledgeBaseArticle,
+    Notification,
     User,
 )
-from app.multilingual import LANGUAGE_META, SUPPORTED_LANGUAGES
 from app.st_ui.shared_views import render_ticket_detail_panel
 from app.st_ui.theme import (
     LANG_CODES,
     LANG_LABELS,
+    _render_raw_html,
     current_lang,
     format_dt,
-    priority_label,
-    render_stat_card,
-    status_label,
+    greeting_phrase,
+    render_accent_category_card,
+    render_dark_highlight_card,
+    render_hero_banner,
+    render_pastel_kpi_card,
+    render_rail_item_card,
+    render_tickets_html_table,
     t,
 )
-from app.voice_stt import transcribe_audio_bytes
 from app.workflows import submit_complaint_workflow
 
 
-def _ticket_rows_for_table(complaints: list[Complaint]) -> list[dict[str, Any]]:
-    return [
-        {
-            "Ticket ID": c.ticket_id,
-            "Title": c.title,
-            "Category": c.category,
-            "Priority": priority_label(c.priority),
-            "Status": status_label(c.status),
-            "Department": c.department.name if c.department else "Unassigned",
-            "Submitted": format_dt(c.created_at),
-        }
-        for c in complaints
-    ]
-
-
 def render_student_dashboard(db: Session, user: User) -> None:
-    """Student Dashboard matching EduMate KPI cards, 4 Quick Actions, and recent requests."""
-    st.markdown(f"## {t('welcome', 'Welcome')}, {user.full_name}")
-    st.caption("Track your support requests, submit typed or voice complaints, consult the AI Assistant, and navigate campus.")
-
+    """Student Dashboard combining EduMate Navy/Royal/Purple branding with StudyPortal-inspired layout."""
     my_tickets = (
         db.query(Complaint)
         .filter(Complaint.student_id == user.id)
@@ -67,48 +54,190 @@ def render_student_dashboard(db: Session, user: User) -> None:
     total_cnt = len(my_tickets)
     resolved_cnt = sum(1 for c in my_tickets if c.status in ("Resolved", "Closed"))
     pending_cnt = total_cnt - resolved_cnt
+    res_rate = round(100 * resolved_cnt / total_cnt) if total_cnt else 0
+    first_name = (user.full_name or "Student").split()[0]
 
-    k1, k2, k3 = st.columns(3)
-    with k1:
-        render_stat_card(t("total_complaints", "Total Complaints"), total_cnt, "#0b1736")
-    with k2:
-        render_stat_card(t("pending_complaints", "Pending Complaints"), pending_cnt, "#d97706")
-    with k3:
-        render_stat_card(t("resolved_complaints", "Resolved Complaints"), resolved_cnt, "#16a34a")
+    render_hero_banner(
+        title=f"{greeting_phrase()}, {first_name}! Ready to resolve your campus support needs?",
+        subtitle=f"You currently have {pending_cnt} active ticket(s) and {resolved_cnt} resolved ticket(s). Submit support requests in 7 languages — AI Smart Triage routes them instantly.",
+        eyebrow=f"Welcome back, {first_name} • Student Support Portal",
+    )
 
-    st.markdown("### Quick Actions")
-    qa1, qa2, qa3, qa4 = st.columns(4)
-    if qa1.button("Submit a Complaint", use_container_width=True, type="primary"):
+    # Top Search & Quick Navigation Bar
+    s1, s2, s3 = st.columns([3.2, 1.35, 1.35])
+    dash_query = s1.text_input(
+        "Quick Search",
+        placeholder="Search tickets, departments, KB articles, or campus locations...",
+        label_visibility="collapsed",
+        key="student_dash_search",
+    )
+    if s2.button("+ Submit Complaint", type="primary", use_container_width=True, key="sd_cta_submit"):
         st.session_state["nav_page"] = "submit_complaint"
         st.rerun()
-    if qa2.button("Track Your Request", use_container_width=True):
+    if s3.button("Track My Requests", use_container_width=True, key="sd_cta_track"):
+        if dash_query.strip():
+            st.session_state["sreq_prefill_search"] = dash_query.strip()
         st.session_state["nav_page"] = "my_requests"
         st.rerun()
-    if qa3.button("Ask AI Assistant", use_container_width=True):
-        st.session_state["nav_page"] = "ask_ai"
-        st.rerun()
-    if qa4.button("Browse Knowledge Base", use_container_width=True):
-        st.session_state["nav_page"] = "knowledge_base"
-        st.rerun()
 
-    st.markdown("### Recent Complaints")
-    if not my_tickets:
-        st.info("You have not submitted any complaints yet. Use 'Submit a Complaint' to create your first support ticket.")
-        return
+    # Main 2-Column Asymmetric Body (68% primary workspace | 32% right SLA/alerts rail)
+    main_col, rail_col = st.columns([2.15, 1.0], gap="large")
 
-    st.dataframe(_ticket_rows_for_table(my_tickets[:8]), use_container_width=True, hide_index=True)
+    with main_col:
+        # 2x2 Color-Accented Support Category Grid (real per-category DB counts & resolution progress)
+        sec_l, sec_r = st.columns([3.2, 1.1])
+        with sec_l:
+            st.markdown("### Support Categories & Quick Filing")
+        with sec_r:
+            if st.button("View All ->", key="sd_view_all_cats", use_container_width=True):
+                st.session_state["nav_page"] = "submit_complaint"
+                st.rerun()
 
-    sel = st.selectbox(
-        "Track / Inspect a Recent Ticket",
-        [c.ticket_id for c in my_tickets[:15]],
-        key="student_dash_inspect",
-    )
-    if sel:
-        render_ticket_detail_panel(db, user, sel, key_prefix="sdash")
+        cat_specs = [
+            ("Academics", "Academics & Attendance", "Academic Department", "#2563eb", "Coursework, attendance updates, and schedules."),
+            ("Examination and Results", "Examination & Results", "Examination Cell", "#f59e0b", "Hall tickets, revaluation, and exam fee issues."),
+            ("Hostel", "Hostel & Mess Services", "Hostel & Mess Admin", "#10b981", "Room maintenance, mess feedback, and gate passes."),
+            ("Technical Support", "IT & Technical Support", "IT Helpdesk", "#7c3aed", "Campus Wi-Fi, ERP login, and LMS portal fixes."),
+        ]
+
+        for r_idx in (0, 2):
+            c_pair = st.columns(2)
+            for col, (cat_key, title, dept_lbl, color, sub) in zip(c_pair, cat_specs[r_idx : r_idx + 2]):
+                cat_tickets = [c for c in my_tickets if c.category == cat_key or (cat_key == "Academics" and c.category == "Attendance")]
+                cat_total = len(cat_tickets)
+                cat_done = sum(1 for c in cat_tickets if c.status in ("Resolved", "Closed"))
+                cat_pct = round(100 * cat_done / cat_total) if cat_total else 0
+                with col:
+                    render_accent_category_card(
+                        title=title,
+                        subtitle=f"{dept_lbl} • {sub}",
+                        badge_text=f"{cat_total} Ticket{'s' if cat_total != 1 else ''}",
+                        accent_color=color,
+                        progress_pct=cat_pct,
+                        footer_left=f"{cat_done}/{cat_total} resolved" if cat_total else "No active tickets",
+                        footer_right="File Ticket ->",
+                    )
+                    if st.button(f"Report {title.split('&')[0].strip()}", key=f"sd_svc_{cat_key}", use_container_width=True):
+                        st.session_state["submit_cat"] = cat_key
+                        st.session_state["nav_page"] = "submit_complaint"
+                        st.rerun()
+
+        # Pastel Activity KPI Row
+        st.markdown("### Your Support Activity")
+        k1, k2, k3 = st.columns(3)
+        with k1:
+            render_pastel_kpi_card(t("total_complaints", "Total Requests"), total_cnt, variant="sky", icon="🗂️")
+        with k2:
+            render_pastel_kpi_card(t("pending_complaints", "In Progress"), pending_cnt, variant="lavender", icon="🕒")
+        with k3:
+            render_pastel_kpi_card(t("resolved_complaints", "Resolved"), resolved_cnt, variant="mint", icon="✅")
+
+        # Recent Requests Table + Inspector
+        rq_l, rq_r = st.columns([3.2, 1.1])
+        with rq_l:
+            st.markdown("### Recent Complaints")
+        with rq_r:
+            if st.button("View All ->", use_container_width=True, key="sd_view_all_req"):
+                st.session_state["nav_page"] = "my_requests"
+                st.rerun()
+
+        shown_tickets = my_tickets
+        if dash_query.strip():
+            sq = dash_query.strip().lower()
+            shown_tickets = [
+                c for c in my_tickets
+                if sq in c.ticket_id.lower() or sq in c.title.lower() or sq in c.category.lower()
+            ]
+
+        if not shown_tickets:
+            st.info("No matching complaints yet. Click '+ Submit Complaint' to create your first support ticket.")
+        else:
+            render_tickets_html_table(shown_tickets[:6], show_department=True, show_reporter=False)
+            sel = st.selectbox(
+                "Track / Inspect a Recent Ticket",
+                [c.ticket_id for c in shown_tickets[:15]],
+                key="student_dash_inspect",
+            )
+            if sel:
+                render_ticket_detail_panel(db, user, sel, key_prefix="sdash")
+
+    with rail_col:
+        # Right Rail Card 1: Upcoming SLA Deadlines & Notifications (real DB data)
+        st.markdown("### Pending Deadlines & Alerts")
+        active_open = [c for c in my_tickets if c.status not in ("Resolved", "Closed")][:3]
+        if active_open:
+            for tc in active_open:
+                is_hi = tc.priority == "High" or tc.status == "Escalated"
+                render_rail_item_card(
+                    title=f"{tc.ticket_id}: {(tc.title or '')[:40]}",
+                    meta=f"{tc.status} • Due {format_dt(tc.sla_deadline_at)}",
+                    badge_bg="#fee2e2" if is_hi else "#eff6ff",
+                    badge_fg="#b91c1c" if is_hi else "#1d4ed8",
+                    icon="🚨" if is_hi else "🕒",
+                )
+        else:
+            render_rail_item_card(
+                title="All Caught Up!",
+                meta="No pending complaint deadlines right now.",
+                badge_bg="#ecfdf5",
+                badge_fg="#15803d",
+                icon="✅",
+            )
+
+        if st.button("+ New Support Request", use_container_width=True, key="sd_rail_new"):
+            st.session_state["nav_page"] = "submit_complaint"
+            st.rerun()
+
+        # Right Rail Card 2: Dark Navy Real Resolution Rate Card
+        unread_notifs = (
+            db.query(Notification)
+            .filter(Notification.user_id == user.id, Notification.is_read.is_(False))
+            .count()
+        )
+        render_dark_highlight_card(
+            eyebrow="Support Resolution Rate",
+            big_value=f"{res_rate}%",
+            subtext=f"{resolved_cnt} of {total_cnt} submitted ticket(s) resolved • {unread_notifs} unread notification(s).",
+        )
+
+        # Right Rail Card 3: Quick Tools (KB, AI Assistant, Campus Navigation)
+        st.markdown("### Campus & AI Shortcuts")
+        lang = current_lang()
+        top_kb = (
+            db.query(KnowledgeBaseArticle)
+            .order_by(KnowledgeBaseArticle.helpful_count.desc(), KnowledgeBaseArticle.id.asc())
+            .limit(3)
+            .all()
+        )
+        kb_rows_html = ""
+        for a in top_kb:
+            a_title = getattr(a, f"title_{lang}", None) or a.title_en
+            kb_rows_html += f'<div class="edu-kb-row"><span>{html.escape(a_title)}</span><span style="color:#94a3b8;">&rsaquo;</span></div>'
+        _render_raw_html(
+            f"""
+            <div class="edu-kb-card">
+                <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+                    <span style="background:#ecfdf5;color:#047857;padding:4px 8px;border-radius:8px;">📖</span>
+                    <strong style="color:#0b1736;font-size:0.98rem;">Knowledge Base</strong>
+                </div>
+                {kb_rows_html or '<div class="edu-kb-row">No Knowledge Base articles seeded yet.</div>'}
+            </div>
+            """
+        )
+        b_kb, b_nav = st.columns(2)
+        if b_kb.button("Browse KB", key="sd_bot_kb_all", use_container_width=True):
+            st.session_state["nav_page"] = "knowledge_base"
+            st.rerun()
+        if b_nav.button("Campus Map", key="sd_bot_map", use_container_width=True):
+            st.session_state["nav_page"] = "campus_nav"
+            st.rerun()
+        if st.button("Ask EduMate AI Assistant", type="primary", key="sd_bot_ask_ai", use_container_width=True):
+            st.session_state["nav_page"] = "ask_ai"
+            st.rerun()
 
 
 def render_student_requests(db: Session, user: User) -> None:
-    """Student My Requests with search, category/priority/status filters, and full ticket inspector."""
+    """Student My Requests with search, category/priority/status filters, styled table, and full ticket inspector."""
     st.markdown(f"## {t('my_requests', 'My Requests')}")
     my_tickets = (
         db.query(Complaint)
@@ -117,8 +246,9 @@ def render_student_requests(db: Session, user: User) -> None:
         .all()
     )
 
+    prefill_q = st.session_state.pop("sreq_prefill_search", "")
     f1, f2, f3, f4 = st.columns([2, 1, 1, 1])
-    search_q = f1.text_input("Search Ticket ID or Title", placeholder="EDU-2026-...")
+    search_q = f1.text_input("Search Ticket ID or Title", value=prefill_q, placeholder="EDU-2026-...")
     cat_opt = f2.selectbox("Category", ["All"] + list(CATEGORY_TO_DEPARTMENT.keys()))
     prio_opt = f3.selectbox("Priority", ["All", "High", "Medium", "Low"])
     st_opt = f4.selectbox("Status", ["All", "Submitted", "Assigned", "In Progress", "Escalated", "Resolved", "Closed"])
@@ -126,7 +256,7 @@ def render_student_requests(db: Session, user: User) -> None:
     filtered = my_tickets
     if search_q.strip():
         sq = search_q.strip().lower()
-        filtered = [c for c in filtered if sq in c.ticket_id.lower() or sq in c.title.lower()]
+        filtered = [c for c in filtered if sq in c.ticket_id.lower() or sq in c.title.lower() or sq in c.category.lower()]
     if cat_opt != "All":
         filtered = [c for c in filtered if c.category == cat_opt]
     if prio_opt != "All":
@@ -138,7 +268,7 @@ def render_student_requests(db: Session, user: User) -> None:
         st.info("No matching complaints found.")
         return
 
-    st.dataframe(_ticket_rows_for_table(filtered), use_container_width=True, hide_index=True)
+    render_tickets_html_table(filtered, show_department=True, show_reporter=False)
     sel = st.selectbox(
         "Select Ticket to View Details & Timeline",
         [c.ticket_id for c in filtered],
@@ -150,21 +280,18 @@ def render_student_requests(db: Session, user: User) -> None:
 
 def render_submit_complaint(db: Session, user: User) -> None:
     """
-    Unified Complaint Submission page with:
-    - Typed & Voice recording (`st.audio_input()` -> honest Whisper/Gemini STT, editable text)
+    Complaint Submission page with:
+    - Standard typed Complaint Title & Detailed Description across 7 languages
     - Live AI Triage Preview (Category, Sentiment, Urgency, Priority, Department, Duplicate check)
     - Optional Multi-file Attachments (PDF, JPG, JPEG, PNG, DOCX/DOC/TXT) stored in PostgreSQL LargeBinary + disk
-    - All 7 languages supported
     """
     st.markdown(f"## {t('submit_complaint', 'Submit Complaint')}")
-    st.caption("Describe your issue by typing or recording audio. AI Smart Triage automatically prioritizes and routes it.")
+    st.caption("Describe your issue below. AI Smart Triage automatically prioritizes and routes it to the right department.")
 
     if "submit_title" not in st.session_state:
         st.session_state["submit_title"] = ""
     if "submit_desc" not in st.session_state:
         st.session_state["submit_desc"] = ""
-    if "submit_channel" not in st.session_state:
-        st.session_state["submit_channel"] = "web"
 
     depts = db.query(Department).order_by(Department.name.asc()).all()
     categories = ["Auto Detect (Recommended)"] + list(CATEGORY_TO_DEPARTMENT.keys())
@@ -188,33 +315,9 @@ def render_submit_complaint(db: Session, user: User) -> None:
         placeholder="Type your complaint here in English, Telugu, Hindi, Tamil, Kannada, Malayalam, or Marathi...",
     )
 
-    # Integrated Voice Input section right below Complaint Description (unified page, not separate menu item)
-    with st.expander("Voice Complaint Input (Record Audio -> Transcribe into Description)", expanded=False):
-        st.caption(
-            f"Selected speech language: **{LANG_LABELS.get(lang, lang)}**. "
-            "Record audio below and click Transcribe. If no speech API key is configured, an honest fallback notice is shown so you can type or paste manually."
-        )
-        audio_val = st.audio_input("Record Voice Complaint", key="voice_audio_recorder") if hasattr(st, "audio_input") else None
-        vc1, vc2 = st.columns(2)
-        if vc1.button("Transcribe Recording into Description", disabled=(audio_val is None), use_container_width=True):
-            if audio_val is not None:
-                raw_audio = audio_val.getvalue()
-                mime_t = getattr(audio_val, "type", "audio/wav") or "audio/wav"
-                res = transcribe_audio_bytes(raw_audio, language_code=lang, mime_type=mime_t)
-                if res.get("transcribed") and res.get("text"):
-                    existing = (st.session_state.get("submit_desc") or "").strip()
-                    st.session_state["submit_desc"] = f"{existing}\n{res['text']}".strip() if existing else res["text"]
-                    st.session_state["submit_channel"] = "voice"
-                    st.success(f"Transcribed ({res.get('provider')}). Review or edit the text above before submitting.")
-                    st.rerun()
-                else:
-                    st.warning(res.get("notice") or res.get("error") or "Voice transcription unavailable; please type your complaint directly.")
-        if vc2.button("Clear Description Text", use_container_width=True):
-            st.session_state["submit_desc"] = ""
-            st.session_state["submit_channel"] = "web"
-            st.rerun()
-
     c1, c2, c3 = st.columns(3)
+    if st.session_state.get("submit_cat") not in categories:
+        st.session_state["submit_cat"] = categories[0]
     sel_cat = c1.selectbox("Category (Optional Override)", categories, key="submit_cat")
     sel_prio = c2.selectbox("Priority (Optional Override)", priorities, key="submit_prio")
     sel_dept = c3.selectbox(
@@ -225,7 +328,6 @@ def render_submit_complaint(db: Session, user: User) -> None:
     )
     is_anon = st.checkbox("Submit Anonymously (Protects student identity on sensitive concerns)", key="submit_anon")
 
-    # Optional multiple attachments
     st.markdown("**Supporting Attachments (Optional — up to 5 files, max 5 MB each: PDF, JPG, JPEG, PNG, DOCX, DOC, TXT)**")
     uploads = st.file_uploader(
         "Attach supporting documents or screenshots",
@@ -245,7 +347,53 @@ def render_submit_complaint(db: Session, user: User) -> None:
                 except Exception:
                     st.caption("Image preview unavailable.")
 
-    # Live AI Triage Preview button
+    dup_candidates: list[dict[str, Any]] = []
+    if len((description or "").strip()) >= 5:
+        dup_candidates = triage_engine.find_duplicate_candidates(
+            text=f"{title or ''} {description}".strip(),
+            db=db,
+            category=None if sel_cat == "Auto Detect (Recommended)" else sel_cat,
+            department_id=None if not sel_dept else sel_dept,
+            viewer_user_id=user.id,
+            viewer_role=user.role,
+            limit=3,
+        )
+
+    if dup_candidates:
+        st.warning(
+            "Possible Duplicate Complaint Detected — Please review your matching open/recent complaint(s) below before submitting."
+        )
+        for cand in dup_candidates:
+            with st.container(border=True):
+                dc1, dc2 = st.columns([3, 1])
+                dc1.markdown(
+                    f"**`{cand['ticket_id']}` — {cand['title']}**  \n"
+                    f"Category: **{cand['category']}** | Department: **{cand['department']}** | "
+                    f"Status: **{cand['status']}** | Similarity: **{round(cand['similarity_score'] * 100)}%**  \n"
+                    f"{cand['description']}"
+                )
+                if dc2.button(
+                    f"View Existing Complaint",
+                    key=f"view_dup_{cand['ticket_id']}",
+                    use_container_width=True,
+                ):
+                    st.session_state["submit_view_dup_ticket"] = cand["ticket_id"]
+        st.caption(
+            "You can still click 'Submit Complaint' below to file a separate ticket if your concern is different or requires independent follow-up."
+        )
+
+    if st.session_state.get("submit_view_dup_ticket"):
+        view_tid = st.session_state["submit_view_dup_ticket"]
+        owned_dup = db.query(Complaint).filter(Complaint.ticket_id == view_tid, Complaint.student_id == user.id).first()
+        if owned_dup:
+            with st.container(border=True):
+                vc1, vc2 = st.columns([4, 1])
+                vc1.markdown(f"#### Existing Complaint Preview: `{view_tid}`")
+                if vc2.button("Close Preview", key="close_dup_preview_btn", use_container_width=True):
+                    st.session_state.pop("submit_view_dup_ticket", None)
+                    st.rerun()
+                render_ticket_detail_panel(db, user, view_tid, key_prefix="submit_dup_view")
+
     b1, b2 = st.columns([1, 2])
     if b1.button("Preview AI Triage", use_container_width=True):
         if len((description or "").strip()) < 5:
@@ -257,16 +405,22 @@ def render_submit_complaint(db: Session, user: User) -> None:
                 db=db,
                 requested_category=None if sel_cat == "Auto Detect (Recommended)" else sel_cat,
                 requested_priority=None if sel_prio == "Auto Detect (Recommended)" else sel_prio,
+                student_id=user.id,
+                viewer_role=user.role,
+                requested_department_id=None if not sel_dept else sel_dept,
             )
             with st.container(border=True):
                 st.markdown("#### AI Smart Triage Preview")
                 p1, p2, p3, p4 = st.columns(4)
-                p1.metric("Predicted Category", preview["category"])
-                p2.metric("Priority", preview["priority"])
-                p3.metric("Recommended Dept", preview["department_name"])
+                p1.metric("Predicted Category", preview["final_category"])
+                p2.metric("Priority", preview["final_priority"])
+                p3.metric("Recommended Dept", preview["predicted_department"])
                 p4.metric("Sentiment", preview["sentiment"])
                 if preview.get("duplicate_ticket_id"):
-                    st.info(f"Similar existing ticket detected: `{preview['duplicate_ticket_id']}`")
+                    st.info(
+                        f"Similar existing ticket detected: `{preview['duplicate_ticket_id']}` "
+                        f"({round((preview.get('duplicate_score') or 0) * 100)}% similarity)"
+                    )
                 st.caption(preview.get("explanation", ""))
 
     if b2.button("Submit Complaint", type="primary", use_container_width=True):
@@ -315,7 +469,7 @@ def render_submit_complaint(db: Session, user: User) -> None:
             requested_department_id=None if sel_dept == 0 else sel_dept,
             preferred_language=lang,
             is_anonymous=is_anon,
-            submission_channel=st.session_state.get("submit_channel", "web"),
+            submission_channel="web",
         )
         complaint: Complaint = res["complaint"]
 
@@ -346,7 +500,6 @@ def render_submit_complaint(db: Session, user: User) -> None:
         db.commit()
 
         st.session_state["last_created_ticket"] = complaint.ticket_id
-        st.session_state["submit_channel"] = "web"
         st.success(
             f"Complaint submitted successfully! Ticket ID: **`{complaint.ticket_id}`** | "
             f"Category: **{complaint.category}** | Priority: **{complaint.priority}** | "

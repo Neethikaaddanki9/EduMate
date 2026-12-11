@@ -56,6 +56,7 @@ from app.models import (
 from app.multilingual import LANGUAGE_META, SUPPORTED_LANGUAGES, get_i18n_bundle, translate_text
 from app.workflows import (
     create_notification,
+    review_duplicate_complaint,
     run_auto_escalation_check,
     submit_complaint_workflow,
 )
@@ -189,11 +190,31 @@ def _serialize_complaint(c: Complaint, viewer: User, db: Session, include_detail
                 "classification_time_ms": ai_rec.classification_time_ms,
                 "duplicate_ticket_id": ai_rec.duplicate_ticket_id,
                 "duplicate_score": ai_rec.duplicate_score,
+                "verified_accurate": ai_rec.verified_accurate,
                 "explanation": ai_rec.explanation,
             }
             if ai_rec
             else None
         )
+        dup_ref_obj = (
+            db.query(Complaint).filter(Complaint.ticket_id == c.potential_duplicate_of).first()
+            if c.potential_duplicate_of
+            else None
+        )
+        if dup_ref_obj and (viewer.role in ("staff", "admin") or dup_ref_obj.student_id == viewer.id):
+            dup_dept = db.query(Department).filter(Department.id == dup_ref_obj.department_id).first() if dup_ref_obj.department_id else None
+            item["duplicate_reference"] = {
+                "ticket_id": dup_ref_obj.ticket_id,
+                "title": dup_ref_obj.title,
+                "description": (dup_ref_obj.description or "")[:240],
+                "category": dup_ref_obj.category,
+                "department": dup_dept.name if dup_dept else "Unassigned",
+                "status": dup_ref_obj.status,
+                "priority": dup_ref_obj.priority,
+                "similarity_score": c.similarity_score,
+            }
+        else:
+            item["duplicate_reference"] = None
         item["attachments"] = [
             {
                 "id": a.id,
@@ -514,11 +535,27 @@ async def api_preview_triage(request: Request) -> JSONResponse:
         body = await request.json()
         title = (body.get("title") or "").strip()
         description = (body.get("description") or "").strip()
+        requested_category = (body.get("category") or "").strip() or None
+        requested_priority = (body.get("priority") or "").strip() or None
+        raw_dept_id = body.get("department_id")
+        try:
+            requested_department_id = int(raw_dept_id) if raw_dept_id else None
+        except (TypeError, ValueError):
+            requested_department_id = None
         if not title and not description:
             return JSONResponse({"error": "Provide complaint text to analyze."}, status_code=400)
-        tr = translate_text(f"{title}. {description}", "en", db=db)
+        tr = translate_text(f"{title}. {description}".strip(), "en", db=db)
         text_en = tr["translated_text"] if tr["provider"] != "untranslated_no_api" else description
-        res = triage_engine.triage(title or "Student Complaint", text_en, db)
+        res = triage_engine.triage(
+            title or "Student Complaint",
+            text_en,
+            db,
+            requested_category=requested_category,
+            requested_priority=requested_priority,
+            student_id=user.id,
+            viewer_role=user.role,
+            requested_department_id=requested_department_id,
+        )
         res["expected_resolution_at"] = res["expected_resolution_at"].isoformat()
         res["sla_deadline_at"] = res["sla_deadline_at"].isoformat()
         return JSONResponse(res)
@@ -866,6 +903,28 @@ async def api_update_complaint_status(request: Request) -> JSONResponse:
 
         db.commit()
         return JSONResponse({"message": "Complaint updated.", "complaint": _serialize_complaint(c, user, db, include_details=True)})
+    finally:
+        db.close()
+
+
+async def api_review_duplicate(request: Request) -> JSONResponse:
+    ticket_id = request.path_params["ticket_id"]
+    body = await request.json()
+    decision = (body.get("decision") or "").strip()
+    note = (body.get("note") or "").strip() or None
+    db = _get_db()
+    try:
+        user, err = require_auth(request, db, roles=["staff", "admin"])
+        if err:
+            return err
+        res = review_duplicate_complaint(db, ticket_id=ticket_id, reviewer=user, decision=decision, note=note)
+        if not res["ok"]:
+            return JSONResponse({"error": res["error"]}, status_code=res["status_code"])
+        db.commit()
+        return JSONResponse({
+            "message": res["message"],
+            "complaint": _serialize_complaint(res["complaint"], user, db, include_details=True),
+        })
     finally:
         db.close()
 

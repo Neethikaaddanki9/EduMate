@@ -8,8 +8,6 @@
     view: "dashboard",
     complaints: [],
     unreadCount: 0,
-    recognition: null,
-    isRecording: false,
     chatHistory: [],
   };
 
@@ -428,8 +426,29 @@
           <span class="badge badge-submitted">${esc(c.department_name)} (${esc(c.assignment_group)})</span>
           <span class="badge ${c.sentiment === "Distressed" || c.sentiment === "Frustrated" ? "badge-high" : "badge-low"}">Sentiment: ${esc(c.sentiment)}</span>
           ${c.is_flagged_human_review ? `<span class="badge badge-high">Flagged for Human Review</span>` : ""}
-          ${c.potential_duplicate_of ? `<span class="badge badge-medium">Similar to ${esc(c.potential_duplicate_of)} (${Math.round((c.similarity_score || 0) * 100)}%)</span>` : ""}
+          ${c.potential_duplicate_of ? `<span class="badge badge-medium">Possible Duplicate: ${esc(c.potential_duplicate_of)} (${Math.round((c.similarity_score || 0) * 100)}%)</span>` : ""}
         </div>
+
+        ${c.potential_duplicate_of ? `
+          <div style="padding:12px 14px;border:1px solid #fcd34d;background:#fffbeb;border-radius:10px;margin-bottom:14px;font-size:0.85rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <strong style="color:#92400e;">Suspected Duplicate Reference: ${esc(c.potential_duplicate_of)} (${Math.round((c.similarity_score || 0) * 100)}% similarity)</strong>
+              ${c.duplicate_reference ? `<button type="button" class="btn btn-outline btn-sm" id="dup-open-ref-btn" data-dup-ticket="${esc(c.duplicate_reference.ticket_id)}">View Existing Complaint</button>` : ""}
+            </div>
+            ${c.duplicate_reference ? `
+              <div style="color:#78350f;margin-bottom:6px;">
+                <strong>${esc(c.duplicate_reference.title)}</strong> • ${esc(c.duplicate_reference.category)} • ${esc(c.duplicate_reference.department)} • Status: <strong>${esc(c.duplicate_reference.status)}</strong>
+                <div style="margin-top:3px;color:#451a03;">${esc(c.duplicate_reference.description)}</div>
+              </div>` : ""}
+            ${isStaffOrAdmin ? `
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;">
+                <span style="font-size:0.78rem;color:#78350f;">Status: <strong>${c.ai_classification?.verified_accurate === true ? "Confirmed Related Reference" : "Pending Staff/Admin Review"}</strong></span>
+                <button type="button" class="btn btn-secondary btn-sm" id="dup-confirm-btn">Confirm Duplicate Reference</button>
+                <button type="button" class="btn btn-outline btn-sm" id="dup-dismiss-btn">Dismiss as Separate Issue</button>
+              </div>
+              <div style="font-size:0.75rem;color:#92400e;margin-top:4px;">Reviewing preserves both original complaint records and status histories (no automatic merge).</div>
+            ` : `<div style="font-size:0.76rem;color:#92400e;">Your complaint remains independent and will still be processed normally.</div>`}
+          </div>` : ""}
 
         <div class="card" style="background:var(--sky-50);border-color:var(--border-blue);padding:14px;margin-bottom:14px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
@@ -541,6 +560,10 @@
 
       $("#modal-backdrop").classList.remove("hidden");
       $("#close-modal-btn").addEventListener("click", () => $("#modal-backdrop").classList.add("hidden"));
+      const dupOpenBtn = $("#dup-open-ref-btn");
+      if (dupOpenBtn) {
+        dupOpenBtn.addEventListener("click", () => openTicketModal(dupOpenBtn.getAttribute("data-dup-ticket")));
+      }
 
       $("#modal-translate-btn").addEventListener("click", async () => {
         const tgt = $("#modal-translate-lang").value;
@@ -555,6 +578,30 @@
       });
 
       if (isStaffOrAdmin) {
+        const dupConfirmBtn = $("#dup-confirm-btn");
+        if (dupConfirmBtn) {
+          dupConfirmBtn.addEventListener("click", async () => {
+            const res = await api(`/api/complaints/${encodeURIComponent(c.ticket_id)}/review-duplicate`, {
+              method: "POST",
+              body: JSON.stringify({ decision: "confirm", note: $("#modal-note-input")?.value || "" }),
+            });
+            toast(res.message, "success");
+            openTicketModal(c.ticket_id);
+            renderCurrentView();
+          });
+        }
+        const dupDismissBtn = $("#dup-dismiss-btn");
+        if (dupDismissBtn) {
+          dupDismissBtn.addEventListener("click", async () => {
+            const res = await api(`/api/complaints/${encodeURIComponent(c.ticket_id)}/review-duplicate`, {
+              method: "POST",
+              body: JSON.stringify({ decision: "dismiss", note: $("#modal-note-input")?.value || "" }),
+            });
+            toast(res.message, "success");
+            openTicketModal(c.ticket_id);
+            renderCurrentView();
+          });
+        }
         const acceptBtn = $("#accept-ticket-btn");
         if (acceptBtn) {
           acceptBtn.addEventListener("click", async () => {
@@ -620,7 +667,7 @@
           <tbody>
             ${list.map((c) => `
               <tr>
-                <td><strong>${esc(c.ticket_id)}</strong>${c.is_anonymous ? ` <span class="badge badge-submitted">Anon</span>` : ""}</td>
+                <td><strong>${esc(c.ticket_id)}</strong>${c.is_anonymous ? ` <span class="badge badge-submitted">Anon</span>` : ""}${c.potential_duplicate_of && ["staff", "admin"].includes(state.user?.role) ? ` <span class="badge badge-medium">Possible Dup</span>` : ""}</td>
                 <td>
                   <div style="font-weight:600;color:var(--navy-900);">${esc(c.title)}</div>
                   ${c.is_overdue ? `<span style="font-size:0.75rem;color:var(--danger);font-weight:600;">Overdue by ${c.hours_overdue}h</span>` : ""}
@@ -815,16 +862,11 @@
     await loadFiltered();
   }
 
-  // 3. Unified Submit Complaint View (Typed + Integrated Voice Input)
+  // 3. Submit Complaint View (Typed + Optional Supporting Attachments)
   function renderSubmitComplaintView(root) {
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     const categories = state.config?.categories || [];
     const depts = state.config?.departments || [];
-    let usedVoiceInput = false;
     let isSubmitting = false;
-    let preRecordDesc = "";
-    let preRecordTitle = "";
-    let autoFilledTitle = false;
 
     root.innerHTML = `
       <div style="display:grid;grid-template-columns:1.35fr 0.85fr;gap:22px;align-items:start;">
@@ -840,25 +882,7 @@
             </div>
             <div class="form-group">
               <label class="form-label">${esc(t("detailed_description", "Detailed Description"))}</label>
-              <div class="desc-voice-wrap">
-                <textarea id="cmp-desc" class="form-control" rows="5" placeholder="Type or use the microphone below to speak in English, Telugu, Hindi, Tamil, Kannada, Malayalam, or Marathi..." required></textarea>
-                <div class="desc-voice-toolbar">
-                  <div class="voice-controls-left">
-                    <button type="button" id="cmp-mic-btn" class="mic-inline-btn" title="Start voice input">
-                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
-                      <span id="cmp-mic-label">${esc(t("start_recording", "Start"))}</span>
-                    </button>
-                    <button type="button" id="cmp-voice-stop-btn" class="btn btn-outline btn-sm hidden">${esc(t("stop_recording", "Stop"))}</button>
-                    <button type="button" id="cmp-voice-cancel-btn" class="btn btn-outline btn-sm hidden">Cancel</button>
-                    <button type="button" id="cmp-tts-btn" class="btn btn-outline btn-sm" title="Listen to description">🔊 ${esc(t("listen_back", "Listen Back"))}</button>
-                  </div>
-                  <div id="cmp-voice-status" style="font-size:0.78rem;font-weight:600;color:var(--royal-700);display:flex;align-items:center;gap:6px;">
-                    ${SpeechRec
-                      ? `<span>Voice ready (${SPEECH_LOCALE_MAP[state.lang] || "en-IN"})</span>`
-                      : `<span style="color:#92400e;">Speech recognition unavailable in this browser — type normally above.</span>`}
-                  </div>
-                </div>
-              </div>
+              <textarea id="cmp-desc" class="form-control" rows="5" placeholder="Describe your complaint in English, Telugu, Hindi, Tamil, Kannada, Malayalam, or Marathi..." required></textarea>
             </div>
             <div class="form-row">
               <div class="form-group">
@@ -904,6 +928,7 @@
                 <span>${esc(t("anonymous_report", "Submit Anonymously (Restricts student identity for sensitive concerns)"))}</span>
               </label>
             </div>
+            <div id="dup-warning-container" class="hidden" style="margin-bottom:14px;"></div>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
               <button type="button" id="preview-triage-btn" class="btn btn-secondary">${esc(t("preview_triage", "Preview AI Triage"))}</button>
               <button type="submit" id="cmp-submit-btn" class="btn btn-primary">${esc(t("submit_button", "Submit Complaint"))}</button>
@@ -917,114 +942,6 @@
           <div id="triage-preview-body" style="font-size:0.88rem;color:var(--text-muted);">Waiting for complaint input...</div>
         </div>
       </div>`;
-
-    const setRecordingUI = (active, statusHtml) => {
-      $("#cmp-mic-btn").classList.toggle("recording", active);
-      $("#cmp-voice-stop-btn").classList.toggle("hidden", !active);
-      $("#cmp-voice-cancel-btn").classList.toggle("hidden", !active);
-      $("#cmp-mic-label").textContent = active ? "Listening..." : t("start_recording", "Start");
-      if (statusHtml) $("#cmp-voice-status").innerHTML = statusHtml;
-    };
-
-    const stopActiveRecognition = (cancelMode = false) => {
-      if (state.recognition) {
-        try {
-          if (cancelMode && typeof state.recognition.abort === "function") {
-            state.recognition._cancelled = true;
-            state.recognition.abort();
-          } else {
-            state.recognition._cancelled = false;
-            state.recognition.stop();
-          }
-        } catch (_) {}
-      }
-    };
-
-    $("#cmp-lang").addEventListener("change", () => {
-      const locale = SPEECH_LOCALE_MAP[$("#cmp-lang").value] || "en-IN";
-      if (!state.isRecording) {
-        $("#cmp-voice-status").innerHTML = SpeechRec
-          ? `<span>Voice ready (${locale})</span>`
-          : `<span style="color:#92400e;">Speech recognition unavailable in this browser — type normally above.</span>`;
-      }
-    });
-
-    $("#cmp-tts-btn").addEventListener("click", () => {
-      speakText($("#cmp-desc").value || "Please enter or record a complaint description first.", $("#cmp-lang").value);
-    });
-
-    $("#cmp-mic-btn").addEventListener("click", () => {
-      if (!SpeechRec) {
-        toast("Speech recognition is unavailable in this browser. Please type your complaint normally.", "error");
-        return;
-      }
-      if (state.isRecording) {
-        stopActiveRecognition(false);
-        return;
-      }
-      const rec = new SpeechRec();
-      const langCode = $("#cmp-lang").value;
-      const locale = SPEECH_LOCALE_MAP[langCode] || "en-IN";
-      rec.lang = locale;
-      rec.interimResults = true;
-      rec.continuous = true;
-      rec._cancelled = false;
-
-      preRecordDesc = $("#cmp-desc").value.trim();
-      preRecordTitle = $("#cmp-title").value;
-      autoFilledTitle = false;
-      state.recognition = rec;
-      state.isRecording = true;
-
-      setRecordingUI(true, `<span class="rec-dot"></span><span style="color:#b91c1c;">Recording (${locale})...</span>`);
-
-      rec.onresult = (event) => {
-        if (rec._cancelled) return;
-        let spoken = "";
-        for (let i = 0; i < event.results.length; i++) {
-          spoken += event.results[i][0].transcript + " ";
-        }
-        const cleanSpoken = spoken.trim();
-        if (cleanSpoken) {
-          usedVoiceInput = true;
-          $("#cmp-desc").value = preRecordDesc ? `${preRecordDesc} ${cleanSpoken}` : cleanSpoken;
-          if (!preRecordTitle.trim()) {
-            $("#cmp-title").value = cleanSpoken.slice(0, 65);
-            autoFilledTitle = true;
-          }
-        }
-      };
-
-      rec.onerror = (ev) => {
-        state.isRecording = false;
-        state.recognition = null;
-        setRecordingUI(false, `<span style="color:#92400e;">Voice notice (${esc(ev.error)}). You can type or edit text above.</span>`);
-      };
-
-      rec.onend = () => {
-        const wasCancelled = rec._cancelled;
-        state.isRecording = false;
-        state.recognition = null;
-        if (wasCancelled) {
-          $("#cmp-desc").value = preRecordDesc;
-          if (autoFilledTitle) $("#cmp-title").value = preRecordTitle;
-          setRecordingUI(false, `<span>Voice recording cancelled (${locale}).</span>`);
-        } else {
-          setRecordingUI(false, `<span style="color:#047857;">Transcript inserted — edit or continue typing/speaking.</span>`);
-        }
-      };
-
-      try {
-        rec.start();
-      } catch (err) {
-        state.isRecording = false;
-        state.recognition = null;
-        setRecordingUI(false, `<span style="color:#92400e;">Unable to start microphone: ${esc(err.message)}</span>`);
-      }
-    });
-
-    $("#cmp-voice-stop-btn").addEventListener("click", () => stopActiveRecognition(false));
-    $("#cmp-voice-cancel-btn").addEventListener("click", () => stopActiveRecognition(true));
 
     const ALLOWED_EXTS = [".png", ".jpg", ".jpeg", ".pdf", ".txt", ".doc", ".docx"];
     const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -1094,22 +1011,87 @@
       renderSelectedFiles();
     });
 
-    $("#preview-triage-btn").addEventListener("click", async () => {
+    const renderDuplicateWarningBox = (candidates) => {
+      const box = $("#dup-warning-container");
+      if (!box) return;
+      if (!candidates || !candidates.length) {
+        box.innerHTML = "";
+        box.classList.add("hidden");
+        return;
+      }
+      box.innerHTML = `
+        <div class="alert alert-warn" style="margin:0;padding:12px 14px;">
+          <div style="font-weight:700;margin-bottom:6px;">Possible Duplicate Complaint Detected</div>
+          <div style="font-size:0.84rem;margin-bottom:8px;">You already have similar existing complaint(s). Review before submitting, or continue if this is a separate issue:</div>
+          ${candidates.map((cand) => `
+            <div style="padding:8px 10px;background:#fff;border:1px solid #fde68a;border-radius:8px;margin-bottom:6px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong>${esc(cand.ticket_id)} — ${esc(cand.title)}</strong>
+                <button type="button" class="btn btn-outline btn-sm" data-dup-view="${esc(cand.ticket_id)}">View Existing Complaint</button>
+              </div>
+              <div style="font-size:0.78rem;color:#475569;margin-top:3px;">
+                Category: <strong>${esc(cand.category)}</strong> • Department: <strong>${esc(cand.department)}</strong> • Status: <strong>${esc(cand.status)}</strong> • Similarity: <strong>${Math.round((cand.similarity_score || 0) * 100)}%</strong>
+              </div>
+              <div style="font-size:0.8rem;color:#334155;margin-top:4px;">${esc(cand.description || "")}</div>
+            </div>`).join("")}
+        </div>`;
+      box.classList.remove("hidden");
+      box.querySelectorAll("[data-dup-view]").forEach((btn) => {
+        btn.addEventListener("click", () => openTicketModal(btn.getAttribute("data-dup-view")));
+      });
+    };
+
+    const runPreviewAnalysis = async (silent = false) => {
+      const titleVal = $("#cmp-title").value.trim();
+      const descVal = $("#cmp-desc").value.trim();
+      if (descVal.length < 5) {
+        renderDuplicateWarningBox([]);
+        return null;
+      }
       try {
         const res = await api("/api/complaints/preview-triage", {
           method: "POST",
-          body: JSON.stringify({ title: $("#cmp-title").value, description: $("#cmp-desc").value }),
+          body: JSON.stringify({
+            title: titleVal,
+            description: descVal,
+            category: $("#cmp-category").value,
+            priority: $("#cmp-priority").value,
+            department_id: $("#cmp-dept").value || null,
+          }),
         });
         $("#triage-preview-body").innerHTML = renderTriagePreviewCard(res);
+        $("#triage-preview-body").querySelectorAll("[data-dup-view]").forEach((btn) => {
+          btn.addEventListener("click", () => openTicketModal(btn.getAttribute("data-dup-view")));
+        });
+        renderDuplicateWarningBox(res.duplicate_candidates || []);
+        return res;
       } catch (err) {
-        toast(err.message, "error");
+        if (!silent) toast(err.message, "error");
+        return null;
       }
+    };
+
+    let dupTimer = null;
+    const scheduleDuplicateCheck = () => {
+      if (dupTimer) clearTimeout(dupTimer);
+      dupTimer = setTimeout(() => { runPreviewAnalysis(true); }, 350);
+    };
+    $("#cmp-title").addEventListener("input", scheduleDuplicateCheck);
+    $("#cmp-desc").addEventListener("input", scheduleDuplicateCheck);
+    $("#cmp-category").addEventListener("change", scheduleDuplicateCheck);
+    $("#cmp-dept").addEventListener("change", scheduleDuplicateCheck);
+
+    $("#preview-triage-btn").addEventListener("click", async () => {
+      if ($("#cmp-desc").value.trim().length < 5) {
+        toast("Enter at least 5 characters in the description to preview AI Triage.", "error");
+        return;
+      }
+      await runPreviewAnalysis(false);
     });
 
     $("#submit-complaint-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       if (isSubmitting) return;
-      if (state.isRecording) stopActiveRecognition(false);
 
       if ($("#cmp-title").value.trim().length < 3 || $("#cmp-desc").value.trim().length < 5) {
         toast(t("err_short_complaint", "Please enter a title (3+ chars) and description (5+ chars)."), "error");
@@ -1129,7 +1111,7 @@
         fd.append("department_id", $("#cmp-dept").value);
         fd.append("preferred_language", $("#cmp-lang").value);
         fd.append("is_anonymous", $("#cmp-anon").checked ? "true" : "false");
-        fd.append("submission_channel", usedVoiceInput ? "voice" : "web");
+        fd.append("submission_channel", "web");
         for (const f of selectedFiles) {
           fd.append("attachments", f);
         }
@@ -1154,7 +1136,13 @@
         <div><strong>Routed Department:</strong> ${esc(tr.predicted_department)} (${esc(tr.assignment_group)})</div>
         <div><strong>Sentiment:</strong> ${esc(tr.sentiment)} • <strong>Urgency:</strong> ${esc(tr.urgency_level)} (${tr.urgency_score})</div>
         <div><strong>Expected Resolution:</strong> ${formatDate(tr.expected_resolution_at)}</div>
-        ${tr.duplicate_ticket_id ? `<div class="alert alert-warn" style="margin:0;">Possible duplicate of <strong>${esc(tr.duplicate_ticket_id)}</strong> (${Math.round(tr.duplicate_score * 100)}% similarity)</div>` : ""}
+        ${(tr.duplicate_candidates && tr.duplicate_candidates.length)
+          ? tr.duplicate_candidates.map((cand) => `
+              <div class="alert alert-warn" style="margin:0;">
+                Possible duplicate of <strong>${esc(cand.ticket_id)}</strong> (${Math.round((cand.similarity_score || 0) * 100)}% similarity • ${esc(cand.status)})
+                <button type="button" class="btn btn-outline btn-sm" style="margin-left:8px;" data-dup-view="${esc(cand.ticket_id)}">View</button>
+              </div>`).join("")
+          : (tr.duplicate_ticket_id ? `<div class="alert alert-warn" style="margin:0;">Possible duplicate of <strong>${esc(tr.duplicate_ticket_id)}</strong> (${Math.round(tr.duplicate_score * 100)}% similarity)</div>` : "")}
         <div style="font-size:0.8rem;color:var(--text-muted);">${esc(tr.explanation)}</div>
       </div>`;
   }

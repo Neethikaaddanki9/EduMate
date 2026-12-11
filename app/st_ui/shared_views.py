@@ -38,11 +38,12 @@ from app.st_ui.theme import (
     current_lang,
     format_dt,
     priority_label,
+    render_meta_card,
     render_stat_card,
     status_label,
     t,
 )
-from app.workflows import create_notification, run_auto_escalation_check
+from app.workflows import create_notification, review_duplicate_complaint, run_auto_escalation_check
 
 STATUS_OPTIONS = ["Submitted", "Assigned", "In Progress", "Escalated", "Resolved", "Closed"]
 PRIORITY_OPTIONS = ["High", "Medium", "Low"]
@@ -154,17 +155,76 @@ def render_ticket_detail_panel(db: Session, user: User, ticket_id: str, key_pref
                 st.write(f"**Translated Description:** {tr_desc['translated_text']}")
                 st.caption(f"Provider: {tr_desc.get('provider', 'none')}")
 
-        # AI Triage + SLA details
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("SLA Deadline", format_dt(c.sla_deadline_at))
-        m2.metric("Expected Resolution", format_dt(c.expected_resolution_at))
-        m3.metric("Urgency Score", f"{round((c.urgency_score or 0.5) * 100)}%")
-        m4.metric("Assignment Group", latest_assign.assignment_group if latest_assign else "Support Queue")
+        # AI Triage + SLA details (2x2 non-truncating grid)
+        m1, m2 = st.columns(2)
+        with m1:
+            render_meta_card("SLA Deadline", format_dt(c.sla_deadline_at))
+            render_meta_card("Urgency Score", f"{round((c.urgency_score or 0.5) * 100)}%")
+        with m2:
+            render_meta_card("Expected Resolution", format_dt(c.expected_resolution_at))
+            render_meta_card("Assignment Group", latest_assign.assignment_group if latest_assign else "Support Queue")
 
         if c.is_flagged_human_review:
             st.warning("Human Review Flag: Sentiment/urgency threshold triggered human escalation review.")
         if c.potential_duplicate_of:
-            st.info(f"Potential Duplicate Alert: Similar to `{c.potential_duplicate_of}` (similarity {round((c.similarity_score or 0) * 100)}%).")
+            dup_ref = db.query(Complaint).filter(Complaint.ticket_id == c.potential_duplicate_of).first()
+            can_see_ref = bool(dup_ref and (user.role in ("staff", "admin") or dup_ref.student_id == user.id))
+            if can_see_ref and dup_ref:
+                ref_dept = dup_ref.department.name if dup_ref.department else "Unassigned"
+                st.info(
+                    f"Potential Duplicate Alert: Similar to `{dup_ref.ticket_id}` ({dup_ref.category} • {ref_dept} • "
+                    f"Status: {dup_ref.status} • Similarity {round((c.similarity_score or 0) * 100)}%)."
+                )
+            else:
+                st.info(
+                    f"Potential Duplicate Alert: Similar to `{c.potential_duplicate_of}` "
+                    f"(similarity {round((c.similarity_score or 0) * 100)}%)."
+                )
+
+            if user.role in ("staff", "admin"):
+                with st.container(border=True):
+                    ver_label = (
+                        "Confirmed by reviewer"
+                        if (ai_rec and ai_rec.verified_accurate is True)
+                        else "Pending staff/admin review"
+                    )
+                    st.markdown(f"**Suspected Duplicate Review** (`{ver_label}`)")
+                    if dup_ref:
+                        st.caption(
+                            f"Linked Complaint `{dup_ref.ticket_id}` — \"{dup_ref.title}\" "
+                            f"({dup_ref.category} • {dup_ref.status})"
+                        )
+                    dup_note = st.text_input(
+                        "Duplicate Review Note (Optional)",
+                        key=f"{key_prefix}_dup_note_{c.ticket_id}",
+                        placeholder="e.g., Confirmed same portal outage / Distinct billing term",
+                    )
+                    dr1, dr2 = st.columns(2)
+                    if dr1.button(
+                        "Confirm Duplicate Reference",
+                        key=f"{key_prefix}_dup_confirm_{c.ticket_id}",
+                        use_container_width=True,
+                    ):
+                        res_dup = review_duplicate_complaint(db, c.ticket_id, user, "confirm", note=dup_note)
+                        if res_dup["ok"]:
+                            db.commit()
+                            st.success(res_dup["message"])
+                            st.rerun()
+                        else:
+                            st.error(res_dup["error"])
+                    if dr2.button(
+                        "Dismiss as Separate Issue",
+                        key=f"{key_prefix}_dup_dismiss_{c.ticket_id}",
+                        use_container_width=True,
+                    ):
+                        res_dup = review_duplicate_complaint(db, c.ticket_id, user, "dismiss", note=dup_note)
+                        if res_dup["ok"]:
+                            db.commit()
+                            st.success(res_dup["message"])
+                            st.rerun()
+                        else:
+                            st.error(res_dup["error"])
+                    st.caption("Both original complaint records and status histories are always preserved (never merged).")
         if ai_rec:
             st.caption(
                 f"AI Triage Record: Model `{ai_rec.model_used}` | Confidence {round(ai_rec.confidence_score * 100)}% | "
@@ -387,8 +447,8 @@ def render_ai_triage_view(db: Session, user: User) -> None:
                 labels={"x": "Category", "y": "Tickets"},
                 color_discrete_sequence=["#2563eb"],
             )
-            fig_cat.update_layout(margin=dict(l=20, r=20, t=45, b=20), height=340)
-            st.plotly_chart(fig_cat, use_container_width=True)
+            fig_cat.update_layout(margin=dict(l=20, r=20, t=48, b=20), height=340)
+            st.plotly_chart(fig_cat, use_container_width=True, config={"displayModeBar": False})
         else:
             st.info("No category data yet.")
     with ch2:
@@ -401,8 +461,8 @@ def render_ai_triage_view(db: Session, user: User) -> None:
                 color=[r[0] for r in prio_rows],
                 color_discrete_map={"High": "#dc2626", "Medium": "#d97706", "Low": "#16a34a"},
             )
-            fig_prio.update_layout(margin=dict(l=20, r=20, t=45, b=20), height=340)
-            st.plotly_chart(fig_prio, use_container_width=True)
+            fig_prio.update_layout(margin=dict(l=20, r=20, t=48, b=20), height=340)
+            st.plotly_chart(fig_prio, use_container_width=True, config={"displayModeBar": False})
 
     st.markdown("### Recent AI Classifications")
     rows = []

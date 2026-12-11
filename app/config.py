@@ -148,6 +148,14 @@ class Settings:
         return self.ENV == "production"
 
     @property
+    def demo_access_enabled(self) -> bool:
+        """Expose demo credentials locally by default, and in production ONLY when explicitly enabled."""
+        flag = _get_secret("EDUMATE_ENABLE_DEMO_ACCOUNTS").lower()
+        if self.is_production:
+            return flag in ("1", "true", "yes", "on")
+        return flag not in ("0", "false", "no", "off")
+
+    @property
     def google_oauth_configured(self) -> bool:
         return bool(self.GOOGLE_CLIENT_ID and self.GOOGLE_CLIENT_SECRET)
 

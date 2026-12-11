@@ -58,19 +58,18 @@ def render_signin_page(db: Session) -> None:
     with left_col:
         st.markdown(
             f"""
-            <div style="background:linear-gradient(160deg,#071126 0%,#0b1736 45%,#1d4ed8 100%);
-                        color:#ffffff;padding:34px 28px;border-radius:20px;box-shadow:0 16px 38px rgba(11,23,54,0.18);">
-                <h2 style="color:#ffffff;margin-top:0;font-size:1.65rem;line-height:1.25;">{t('slogan')}</h2>
-                <p style="color:#dbeafe;font-size:0.95rem;margin-bottom:22px;">
+            <div class="edu-promo-card">
+                <h2>{t('slogan')}</h2>
+                <p>
                     Intelligent student triage, automated department routing, 7-language support, real-time SLA tracking, and Smart Campus Navigation.
                 </p>
-                <div style="background:rgba(255,255,255,0.09);border:1px solid rgba(255,255,255,0.16);padding:11px 14px;border-radius:12px;margin-bottom:10px;">
+                <div class="edu-promo-pill">
                     🎓 AI Smart Triage &amp; Automated Department Routing
                 </div>
-                <div style="background:rgba(255,255,255,0.09);border:1px solid rgba(255,255,255,0.16);padding:11px 14px;border-radius:12px;margin-bottom:10px;">
+                <div class="edu-promo-pill">
                     🌐 7 Languages: English, Telugu, Hindi, Tamil, Kannada, Malayalam, Marathi
                 </div>
-                <div style="background:rgba(255,255,255,0.09);border:1px solid rgba(255,255,255,0.16);padding:11px 14px;border-radius:12px;">
+                <div class="edu-promo-pill" style="margin-bottom:0 !important;">
                     🗺️ Smart Campus Navigation &amp; SLA Escalation Monitor
                 </div>
             </div>
@@ -84,16 +83,27 @@ def render_signin_page(db: Session) -> None:
             st.markdown(f"### {t('welcome_back', 'Welcome Back')}")
             st.caption(t("signin_sub", "Sign in with your registered college email ID and password"))
 
+            if "_pending_login_email" in st.session_state:
+                st.session_state["login_email"] = st.session_state.pop("_pending_login_email")
+            if "_pending_login_password" in st.session_state:
+                st.session_state["login_password"] = st.session_state.pop("_pending_login_password")
+            st.session_state.setdefault("login_email", "")
+            st.session_state.setdefault("login_password", "")
+
+            if st.session_state.get("demo_selected_role"):
+                st.info(
+                    f"Credentials filled for **{st.session_state['demo_selected_role']}**. "
+                    "Review them below and click **Sign In** manually to continue."
+                )
+
             with st.form("st_signin_form"):
                 email_in = st.text_input(
                     t("email", "College Email Address"),
-                    value=st.session_state.get("prefill_email", ""),
                     placeholder="student@edumate.edu",
                     key="login_email",
                 )
                 pw_in = st.text_input(
                     t("password", "Password"),
-                    value=st.session_state.get("prefill_pw", ""),
                     type="password",
                     key="login_password",
                 )
@@ -102,8 +112,9 @@ def render_signin_page(db: Session) -> None:
             if submitted:
                 ok, err = _perform_login(db, email_in, pw_in)
                 if ok:
-                    st.session_state.pop("prefill_email", None)
-                    st.session_state.pop("prefill_pw", None)
+                    st.session_state.pop("demo_selected_role", None)
+                    st.session_state["_pending_login_email"] = ""
+                    st.session_state["_pending_login_password"] = ""
                     st.rerun()
                 else:
                     st.error(err)
@@ -116,22 +127,24 @@ def render_signin_page(db: Session) -> None:
             with c_info:
                 st.caption("Accounts are provisioned by your Campus Administrator.")
 
-            st.markdown("#### Demo Presentation Accounts (One-Click Sign In)")
-            d1, d2, d3, d4 = st.columns(4)
-            demo_btns = [
-                (d1, "Student", "student@edumate.edu", "Student@123"),
-                (d2, "Staff (Exam)", "staff.exam@edumate.edu", "Staff@123"),
-                (d3, "Staff (Acad)", "staff.academics@edumate.edu", "Staff@123"),
-                (d4, "Admin", "admin@edumate.edu", "Admin@123"),
-            ]
-            for col, lbl, dem, dpw in demo_btns:
-                with col:
-                    if st.button(lbl, key=f"demo_{dem}", use_container_width=True):
-                        ok, err = _perform_login(db, dem, dpw)
-                        if ok:
+            if settings.demo_access_enabled:
+                st.markdown("**Demo Presentation Accounts (One-Click Fill)**")
+                demo_accounts = [
+                    ("Student", "student@edumate.edu", "Student@123"),
+                    ("Staff (Exam Cell)", "staff.exam@edumate.edu", "Staff@123"),
+                    ("Staff (Academics)", "staff.academics@edumate.edu", "Staff@123"),
+                    ("Admin", "admin@edumate.edu", "Admin@123"),
+                ]
+                d_cols = st.columns([0.85, 1.35, 1.38, 0.82], gap="small")
+                for col, (lbl, dem, dpw) in zip(d_cols, demo_accounts):
+                    with col:
+                        if st.button(lbl, key=f"fill_demo_{dem}", use_container_width=True):
+                            st.session_state["_pending_login_email"] = dem
+                            st.session_state["_pending_login_password"] = dpw
+                            st.session_state["demo_selected_role"] = lbl
                             st.rerun()
-                        else:
-                            st.error(err)
+            elif settings.is_production:
+                st.caption("Demo accounts are disabled in production. Use your Campus Administrator-provisioned credentials.")
         else:
             st.markdown("### Reset Password")
             st.caption("Enter your registered college email to generate a password reset token.")
